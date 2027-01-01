@@ -19,6 +19,8 @@ import { randomToken } from "./store.ts";
 import { UserInterface } from "./ui.ts";
 
 const maxMcpBody = 262_144; // the same as in SAP
+// Anything else would reach SAP without a check of the rules, also what a later version of SAP may know
+const methods = ["initialize", "server/discover", "ping", "tools/list", "tools/call"];
 const maxFormBody = 16_384;
 
 type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown };
@@ -165,11 +167,11 @@ export function createEdge(config: Config): Server {
     if (!call) return rpcError(response, 400, undefined, -32600, "Invalid request");
 
     const ofBridge = call.tool !== undefined && !odata.owns(call.tool);
-    const write = (entry: Pick<LogEntry, "outcome" | "reason" | "status">, setting = ofBridge ? bridge.knownLogSetting(call.tool!) : { known: true }): void => {
+    const write = (entry: Pick<LogEntry, "outcome" | "reason" | "status">, setting = ofBridge ? bridge.knownLogSetting(call.tool!) : { known: true }): boolean => {
       // SAP decides per tool. If it says nothing the setting of the edge counts, and if nobody knows it the arguments stay out.
       const level = setting.known ? setting.level ?? config.log : "short";
-      if (level === "none" && entry.outcome === "ok" && setting.reads) return;
-      log.write({
+      if (level === "none" && entry.outcome === "ok" && setting.reads) return true;
+      return log.write({
         event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
         ...(call.tool === undefined ? {} : { tool: call.tool }),
         ...(level === "full" && call.arguments !== undefined ? { arguments: call.arguments } : {}),
@@ -193,6 +195,10 @@ export function createEdge(config: Config): Server {
       if (odata.owns(tool)) return rules.grants(person(session.identity), tool) ? undefined : "no rule allows it for the person";
       return rules.allows(person(session.identity), tool, session.identity.email !== "") ? undefined : "not in the rules of the person";
     };
+    if (call.id !== undefined && !methods.includes(call.method)) {
+      write({ outcome: "refused", reason: "unknown method", status: 404 });
+      return rpcError(response, 404, call.id, -32601, "Method not found");
+    }
     const refused = call.method === "tools/call" ? refusal(call.tool) : undefined;
     if (refused) {
       write({ outcome: "refused", reason: refused, status: 200 });
@@ -211,6 +217,10 @@ export function createEdge(config: Config): Server {
       write({ outcome: "error", reason: "identity provider not reachable", status: 502 });
       return rpcError(response, 502, call.id, -32000, "The identity provider is not reachable");
     }
+
+    // SAP does not log what comes through a service, so there must be no change without a trace here
+    if (call.id !== undefined && call.tool !== undefined && odata.writes(call.tool) && !write({ outcome: "started" }))
+      return rpcError(response, 503, call.id, -32000, "Nothing was changed: the log of the edge is not writable");
 
     const allowed = (tool: string): boolean => !refusal(tool);
     const answer = async (): Promise<Answer> => {

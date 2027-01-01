@@ -3,7 +3,8 @@ import { join } from "node:path";
 
 export type LogEntry = {
   event: "call" | "sign-in" | "block" | "unblock" | "rule-saved" | "rule-deleted" | "odata-switched";
-  outcome: "ok" | "refused" | "error";
+  /** started: a change that is about to run, the entry with its result follows */
+  outcome: "ok" | "refused" | "error" | "started";
   reason?: string;
   person?: string;
   client?: string;
@@ -31,14 +32,17 @@ export class EdgeLog {
     accessSync(this.#folder, constants.W_OK);
   }
 
-  write(entry: LogEntry): void {
+  /** false: the entry is lost */
+  write(entry: LogEntry): boolean {
     const time = new Date().toISOString();
     const day = time.slice(0, 10);
     try {
       appendFileSync(join(this.#folder, `edge-${day}.jsonl`), `${JSON.stringify({ time, ...entry })}\n`, { mode: 0o600 });
       if (this.#cleaned !== day) this.#clean(day);
+      return true;
     } catch (error) {
-      console.error("Log is not writable:", (error as Error).message); // SAP keeps its own log
+      console.error("Log is not writable:", (error as Error).message);
+      return false;
     }
   }
 

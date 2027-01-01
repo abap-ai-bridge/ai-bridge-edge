@@ -57,6 +57,12 @@ export class ODataServices {
     return this.#find(tool) !== undefined;
   }
 
+  /** Does this tool change data? */
+  writes(tool: string): boolean {
+    const target = this.#find(tool);
+    return target !== undefined && target.operation !== "read";
+  }
+
   /** The tools that are switched on and allowed. A service that does not answer takes only its own tools away. */
   async list(idToken: string, allowed: (tool: string) => boolean): Promise<{ tools: Tool[]; problems: string[] }> {
     const problems: string[] = [];

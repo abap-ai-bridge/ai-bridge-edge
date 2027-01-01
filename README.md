@@ -142,9 +142,13 @@ touch data/STOP                              # Node.js
 docker compose exec edge touch /data/STOP    # Docker
 ```
 
+The edge passes on only the MCP methods it needs for tools. Everything else is refused.
+
 To lock out one person, lock the SAP user or remove the mapping. `EDGE_PEOPLE` limits who can sign in, a change needs a restart.
 
 **Log:** `data/log/edge-<day>.jsonl`, one line per call and sign-in with time, person, client, tool, outcome and duration. `EDGE_LOG=full` adds the arguments, which can contain personal data. The log in SAP is separate and stays the one that counts.
+
+A change through an OData service leaves two lines, `started` and the result. If the first cannot be written, the edge refuses the change, because this is the only log for it.
 
 For tools of the ABAP AI Bridge SAP can set the level per toolset or access point, field *Log at the Edge* in the [maintenance app](https://github.com/abap-ai-bridge/ai-bridge-fiori/blob/main/docs/maintenance-app.md#how-much-is-logged). It wins over `EDGE_LOG`: full, short, or none, which leaves only refused, failed and writing calls. The edge gets it with the list of tools and asks again after five minutes at the latest. If it does not know the level, it logs without arguments.
 

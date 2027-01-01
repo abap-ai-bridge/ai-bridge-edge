@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fakeOData } from "./fake-odata.ts";
@@ -60,12 +60,15 @@ test("a key of an unknown type cannot change the address", async (t) => {
   assert.match(answer, /cannot be used as a key/);
 });
 
-test("names of object members are no MCP methods", async (t) => {
+test("only known MCP methods are passed on", async (t) => {
   const odata = await fakeOData();
   t.after(odata.close);
   const { signIn, call } = await startUi(t, { systems: [{ alias: "ERP", description: "", services: odata.services }] });
   const { access_token } = await signIn();
-  for (const method of ["constructor", "toString", "__proto__"]) assert.equal((await call(access_token, rpc(method))).status, 404, method);
+  for (const method of ["constructor", "__proto__", "resources/read"]) assert.equal((await call(access_token, rpc(method))).status, 404, method);
+  const bridge = await startUi(t);
+  assert.equal((await bridge.call((await bridge.signIn()).access_token, rpc("resources/read"))).status, 404);
+  assert.equal(bridge.sap.calls.length, 0);
 });
 
 test("large and deeply nested messages do not stop the edge", async (t) => {
@@ -77,4 +80,26 @@ test("large and deeply nested messages do not stop the edge", async (t) => {
     await (await send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"orders","arguments":{"v":${value}}}}`)).text();
   assert.ok(Date.now() - begun < 5_000);
   assert.equal((await get("/health")).status, 200);
+});
+
+test("no change through OData without an entry in the log", async (t) => {
+  const odata = await fakeOData();
+  t.after(odata.close);
+  const all = await startUi(t, { systems: [{ alias: "ERP", description: "", services: odata.services }] });
+  const { cookie } = await all.signInUi();
+  await all.wish(cookie, "odata", { entities: [{ service: "ERP/orders", entity: "Order" }], read: true, write: true });
+  await all.wish(cookie, "rule", { name: "R", people: ["anna@example.com"], tools: ["ERP_orders_Order_create", "ERP_orders_Order_read"] });
+  const { access_token } = await all.signIn();
+  const create = () => all.call(access_token, rpc("tools/call", { name: "ERP_orders_Order_create", arguments: { data: { Id: 8 } } }));
+  await create();
+  assert.deepEqual(all.log().filter(({ tool }) => tool).map(({ outcome }) => outcome), ["started", "ok"]);
+  const posts = () => odata.calls.filter(({ method }) => method === "POST").length;
+  assert.equal(posts(), 1);
+  const folder = join(all.config.dataDir, "log");
+  renameSync(folder, `${folder}-gone`);
+  writeFileSync(folder, "");
+  const refused = await create();
+  assert.deepEqual([refused.status, posts()], [503, 1]);
+  assert.match(await refused.text(), /Nothing was changed/);
+  assert.equal((await all.call(access_token, rpc("tools/call", { name: "ERP_orders_Order_read" }))).status, 200);
 });
