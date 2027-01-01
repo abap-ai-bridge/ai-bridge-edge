@@ -1,0 +1,13 @@
+services:
+  edge:
+    build: .
+    env_file: .env
+    # Only this computer can reach the edge. See "Other computers" in the README before you change it
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["data:/data"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+volumes:
+  data:

@@ -1,0 +1,24 @@
+{
+  "name": "ai-bridge-edge",
+  "private": true,
+  "description": "Self-hosted MCP edge in front of the ABAP AI Bridge",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/main.ts",
+    "check": "tsc",
+    "unit": "node --test test/*.test.ts",
+    "test": "npm run check && npm run unit"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
+}
