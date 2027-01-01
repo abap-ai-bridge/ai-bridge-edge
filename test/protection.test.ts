@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Blocks } from "../src/blocks.ts";
 import { readConfig, type SystemConfig } from "../src/config.ts";
 import { checkSystems } from "../src/known-systems.ts";
+import { networkOf } from "../src/limiter.ts";
 import { EdgeLog } from "../src/log.ts";
 import { ODataServices } from "../src/odata.ts";
 import { Rules } from "../src/rules.ts";
@@ -63,6 +64,32 @@ test("blocks, rules and switches follow a new alias and never another system", (
   start(system("ERP", "a.example")); // one less is fine, but it has to be the same when it comes back
   assert.throws(() => start(system("ERP", "a.example"), system("EWM", "c.example")), /another address/);
   assert.deepEqual(start(system("PRD", "a.example"), system("EWM", "b.example")).blocks.names(), ["PRD_release"]);
+  start(system("EWM", "b.example")); // gone for a while and back under another name
+  assert.deepEqual(start(system("EWM", "b.example"), system("S4", "a.example")).blocks.names(), ["S4_release"]);
+  rmSync(join(folder, "known-systems.json"));
+  assert.throws(() => start(system("NEW", "a.example")), /S4_release .* belongs to none of the systems/);
+  assert.deepEqual(start(system("S4", "a.example")).blocks.names(), ["S4_release"]);
+});
+
+test("a copied renewal token ends the session, however often it was renewed", async (t) => {
+  const { signIn, renew, call } = await startUi(t);
+  const owner = await signIn();
+  let thief = owner;
+  for (let count = 0; count < 12; count++) thief = (await (await renew(thief.refresh_token)).json()) as typeof owner;
+  const [id, random] = owner.refresh_token.split(".");
+  await renew(`${id}.${random}.${"x".repeat(43)}`);
+  await renew(`${id}.${random}`);
+  assert.equal((await call(thief.access_token)).status, 200, "only a token of the edge ends a session");
+  assert.equal((await renew(owner.refresh_token)).status, 400);
+  assert.equal((await call(thief.access_token)).status, 401);
+  assert.equal((await renew(thief.refresh_token)).status, 400);
+});
+
+test("one network counts as one address, however it is written", () => {
+  const cases = { "2001:db8::1:0:0:1": "2001:db8:0:0", "2001:DB8:0:0:5::1": "2001:db8:0:0", "[2001:db8:1:2::1]:443": "2001:db8:1:2", "::1": "0:0:0:0", "fe80::1%eth0": "fe80:0:0:0",
+    "::ffff:1.2.3.4": "1.2.3.4", "1.2.3.4:5678": "1.2.3.4", " 1.2.3.4": "1.2.3.4", "1:2:3:4:5:6:7:8": "1:2:3:4", "1:2:3:4:5:6:7::": "1:2:3:4" };
+  for (const [address, network] of Object.entries(cases)) assert.equal(networkOf(address), network, address);
+  assert.deepEqual([networkOf(""), networkOf("unknown")], [undefined, undefined]);
 });
 
 test("requests without a sign-in are limited and do not fill the log", async (t) => {

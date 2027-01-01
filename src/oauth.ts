@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isLoopback, type Client, type Config } from "./config.ts";
 import { type Identity, type IdentityProvider, SignInExpired } from "./oidc.ts";
 import type { People } from "./people.ts";
@@ -18,6 +19,7 @@ type Request = { client: Client; redirectUri: string; challenge: string; state?:
 type Pending = Partial<Request> & { browser: string; nonce: string; verifier: string; confirmed: boolean };
 type Code = Request & { session: Session; used?: boolean };
 export type Session = {
+  id: string;
   client: Client;
   identity: Identity;
   ends: number;
@@ -50,6 +52,7 @@ export class AuthorizationServer {
   readonly #ui = new ExpiringMap<Session>(1_000);
   readonly #refresh = new ExpiringMap<RefreshToken>(20_000);
   readonly #sessions = new Map<string, Session[]>();
+  readonly #key = randomBytes(32);
 
   constructor(config: Config, provider: IdentityProvider, people: People) {
     this.#people = people;
@@ -139,14 +142,14 @@ export class AuthorizationServer {
     if (!isClientRequest(pending)) {
       if (!admins.includes(identity.email)) return { ...refused, refused: identity };
       this.#people.remember(identity);
-      const session: Session = { client: uiClient, identity, ends: Date.now() + uiMs, revoked: false, access: [], refresh: [] };
+      const session: Session = { id: randomToken(), client: uiClient, identity, ends: Date.now() + uiMs, revoked: false, access: [], refresh: [] };
       const uiToken = randomToken();
       this.#ui.set(sha256(uiToken), session, uiMs);
       return { location: `${url}/ui/`, session, uiToken };
     }
     if (people.length && !people.includes(identity.email)) return { ...refused, refused: identity };
     this.#people.remember(identity);
-    const session: Session = { client: pending.client, identity, ends: Date.now() + sessionHours * 3_600_000, revoked: false, access: [], refresh: [] };
+    const session: Session = { id: randomToken(), client: pending.client, identity, ends: Date.now() + sessionHours * 3_600_000, revoked: false, access: [], refresh: [] };
     this.#keep(session);
     const code = randomToken();
     this.#codes.set(sha256(code), { ...pending, session }, codeMs);
@@ -200,7 +203,13 @@ export class AuthorizationServer {
   }
 
   #renew(form: URLSearchParams): object {
-    const old = this.#refresh.get(sha256(form.get("refresh_token") ?? ""));
+    const token = form.get("refresh_token") ?? "";
+    const old = this.#refresh.get(sha256(token));
+    if (!old) {
+      // Too old to be kept, but issued here: as below, somebody may have copied it
+      const session = this.#issuedFor(token);
+      if (session?.client.id === form.get("client_id")) this.#end(session!);
+    }
     if (!old || !isAlive(old.session) || old.session.client.id !== form.get("client_id"))
       throw new OAuthError("invalid_grant", "Sign in again");
     if (old.replacedAt !== undefined && Date.now() - old.replacedAt > reuseGraceMs) {
@@ -214,7 +223,8 @@ export class AuthorizationServer {
   #issue(session: Session): object {
     const left = session.ends - Date.now();
     const access = randomToken();
-    const refresh = randomToken();
+    const value = `${session.id}.${randomToken()}`;
+    const refresh = `${value}.${this.#sign(value)}`;
     const ttl = Math.min(accessMs, left);
     this.#access.set(sha256(access), session, ttl);
     this.#refresh.set(sha256(refresh), { session }, left);
@@ -224,6 +234,20 @@ export class AuthorizationServer {
     for (const old of session.access.splice(0, session.access.length - maxTokens)) this.#access.delete(old);
     for (const old of session.refresh.splice(0, session.refresh.length - maxTokens)) this.#refresh.delete(old);
     return { access_token: access, token_type: "Bearer", expires_in: Math.floor(ttl / 1000), refresh_token: refresh };
+  }
+
+  #sign(value: string): string {
+    return createHmac("sha256", this.#key).update(value).digest("base64url");
+  }
+
+  /** The session of a renewal token that is no longer kept. The signature keeps others from ending sessions. */
+  #issuedFor(token: string): Session | undefined {
+    const [id = "", random = "", signature = ""] = token.split(".");
+    const expected = Buffer.from(this.#sign(`${id}.${random}`));
+    const given = Buffer.from(signature);
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return undefined;
+    for (const sessions of this.#sessions.values()) for (const session of sessions) if (session.id === id) return session;
+    return undefined;
   }
 
   #wait(id: string, pending: Pending): void {

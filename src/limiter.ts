@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 const windowMs = 60_000;
 const maxNames = 10_000;
 
@@ -34,4 +36,21 @@ export class News {
     this.#told.set(name, now);
     return true;
   }
+}
+
+/**
+ * The network that an address counts for, undefined if it is none. Somebody with IPv6 usually has a whole /64, so only
+ * its first four groups count. Some proxies add the port.
+ */
+export function networkOf(text: string): string | undefined {
+  const address = text.trim().replace(/^\[(.*)\](:\d+)?$/, "$1").replace(/^([\d.]+):\d+$/, "$1").replace(/%.*$/, "");
+  if (isIP(address) === 4) return address;
+  if (isIP(address) !== 6) return undefined;
+  const [head = "", tail] = new URL(`http://[${address}]`).hostname.slice(1, -1).split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array<string>(8 - left.length - right.length).fill("0"), ...right];
+  if (groups.slice(0, 6).join(":") === "0:0:0:0:0:ffff")
+    return groups.slice(6).flatMap((group) => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255]).join(".");
+  return groups.slice(0, 4).join(":");
 }

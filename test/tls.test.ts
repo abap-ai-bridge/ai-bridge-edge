@@ -11,10 +11,10 @@ import { SapSystem } from "../src/sap.ts";
 
 const base = { EDGE_URL: "http://localhost:8080", OIDC_CLIENT_ID: "c", OIDC_CLIENT_SECRET: "s", SAP_URL: "https://sap.example.com/sap" };
 
-function certificate(): { key: string; cert: string } {
+function certificate(type = ["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]): { key: string; cert: string } {
   const folder = mkdtempSync(join(tmpdir(), "edge-tls-"));
   const [key, cert] = [join(folder, "key"), join(folder, "cert")];
-  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=vhcala4hci"], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", ...type, "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=vhcala4hci"], { stdio: "ignore" });
   return { key, cert };
 }
 
@@ -34,6 +34,25 @@ test("a private certificate is accepted only if it was given, the token is not s
   assert.deepEqual(seen, []);
   assert.equal((await send(own.cert)).statusCode, 200);
   assert.deepEqual(seen, ["Bearer token"]);
+});
+
+test("a weak key is accepted only if it is allowed, and only in exactly this certificate", async (t) => {
+  const [own, other] = [certificate(["rsa:1024"]), certificate(["rsa:1024"])];
+  let calls = 0;
+  const server = createServer({ key: readFileSync(own.key), cert: readFileSync(own.cert), ciphers: "DEFAULT@SECLEVEL=0" }, (_, response) => {
+    calls++;
+    response.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const SAP_URL = `https://localhost:${(server.address() as AddressInfo).port}/sap`;
+  const send = (SAP_CERT_FILE: string, SAP_ALLOW_WEAK_KEY?: string) =>
+    new SapSystem(readConfig({ ...base, SAP_URL, SAP_CERT_FILE, SAP_ALLOW_WEAK_KEY }).systems[0]!, 5_000).send({}, Buffer.from("{}"), "token");
+  await assert.rejects(send(own.cert), /key too weak/);
+  await assert.rejects(send(other.cert, "yes"));
+  assert.equal(calls, 0);
+  assert.equal((await send(own.cert, "yes")).statusCode, 200);
+  assert.throws(() => readConfig({ ...base, SAP_ALLOW_WEAK_KEY: "yes" }), /together with the certificate/);
 });
 
 test("settings that would send tokens in clear text or are incomplete stop the start", () => {
