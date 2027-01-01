@@ -9,6 +9,7 @@ import { json, person, readBody } from "./http.ts";
 import { isObject } from "./json.ts";
 import type { EdgeLog } from "./log.ts";
 import type { AuthorizationServer, Session } from "./oauth.ts";
+import { readRule, type Rules } from "./rules.ts";
 
 const folder = fileURLToPath(new URL("../ui/dist/", import.meta.url));
 const types: Record<string, string> = {
@@ -17,7 +18,7 @@ const types: Record<string, string> = {
 };
 const maxLogEntries = 2_000;
 
-type Parts = { config: Config; oauth: AuthorizationServer; bridge: Bridge; log: EdgeLog; blocks: Blocks };
+type Parts = { config: Config; oauth: AuthorizationServer; bridge: Bridge; log: EdgeLog; blocks: Blocks; rules: Rules };
 
 /** Files and data of the web interface. Only for people in EDGE_ADMINS, the caller has checked that for the data. */
 export class UserInterface {
@@ -66,31 +67,61 @@ export class UserInterface {
         return json(response, 200, { entries: entries.slice(0, maxLogEntries), more: entries.length > maxLogEntries });
       }
       case "POST /ui/api/block":
-        return this.#block(request, response, session);
+      case "POST /ui/api/rule":
+      case "POST /ui/api/rule/delete": {
+        const wish = await this.#wish(request, response);
+        if (!wish) return;
+        const by = person(session.identity);
+        if (route === "POST /ui/api/block") return this.#block(wish, response, by);
+        return route === "POST /ui/api/rule" ? this.#saveRule(wish, response, by) : this.#deleteRule(wish, response, by);
+      }
+      case "GET /ui/api/rules":
+        return json(response, 200, this.#parts.rules.list() as object);
       default:
         return json(response, 404, { error: "not_found" });
     }
   }
 
-  async #block(request: IncomingMessage, response: ServerResponse, session: Session): Promise<void> {
-    const { config, log, blocks } = this.#parts;
-    if (request.headers.origin !== config.url || !/^application\/json\b/i.test(request.headers["content-type"] ?? ""))
-      return json(response, 403, { error: "forbidden" });
-    let wish: unknown;
-    try {
-      wish = JSON.parse((await readBody(request, 100_000)).toString("utf8"));
-    } catch (error) {
-      if (error instanceof SyntaxError) return json(response, 400, { error: "invalid_request" });
-      throw error;
+  /** What the interface wants to change. Only from its own pages, other sites cannot send these headers. */
+  async #wish(request: IncomingMessage, response: ServerResponse): Promise<Record<string, unknown> | undefined> {
+    if (request.headers.origin !== this.#parts.config.url || !/^application\/json\b/i.test(request.headers["content-type"] ?? "")) {
+      json(response, 403, { error: "forbidden" });
+      return undefined;
     }
-    if (!isObject(wish) || typeof wish.blocked !== "boolean" || !Array.isArray(wish.tools) || !wish.tools.every(isToolName))
-      return json(response, 400, { error: "invalid_request" });
-    const by = person(session.identity);
+    const text = (await readBody(request, 200_000)).toString("utf8");
+    try {
+      const wish: unknown = JSON.parse(text);
+      if (isObject(wish)) return wish;
+    } catch {
+      // the same answer as for a wish that is no object
+    }
+    json(response, 400, { error: "invalid_request" });
+    return undefined;
+  }
+
+  #block(wish: Record<string, unknown>, response: ServerResponse, by: string): void {
+    const { log, blocks } = this.#parts;
+    if (typeof wish.blocked !== "boolean" || !Array.isArray(wish.tools) || !wish.tools.every(isToolName)) return json(response, 400, { error: "invalid_request" });
     for (const tool of wish.tools) {
       blocks.set(tool, wish.blocked ? by : undefined);
       log.write({ event: wish.blocked ? "block" : "unblock", outcome: "ok", person: by, tool });
     }
-    return json(response, 200, {});
+    json(response, 200, {});
+  }
+
+  #saveRule(wish: Record<string, unknown>, response: ServerResponse, by: string): void {
+    const values = readRule(wish);
+    if (!values || (wish.id !== undefined && typeof wish.id !== "string")) return json(response, 400, { error: "invalid_request" });
+    const saved = this.#parts.rules.save(values, wish.id);
+    if (!saved) return json(response, 404, { error: "not_found" });
+    this.#parts.log.write({ event: "rule-saved", outcome: "ok", person: by, rule: values });
+    json(response, 200, saved);
+  }
+
+  #deleteRule(wish: Record<string, unknown>, response: ServerResponse, by: string): void {
+    const gone = typeof wish.id === "string" ? this.#parts.rules.delete(wish.id) : undefined;
+    if (gone) this.#parts.log.write({ event: "rule-deleted", outcome: "ok", person: by, rule: { name: gone.name, people: gone.people, tools: gone.tools } });
+    json(response, 200, {});
   }
 
   /** The tools that SAP offers to this person, and everything that is blocked */

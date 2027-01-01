@@ -9,6 +9,8 @@
       <Label text="{i18n>program}" showColon="true" visible="{= !!${client} }"/><Text text="{client}" visible="{= !!${client} }" class="sapUiTinyMarginBottom"/>
       <Label text="{i18n>method}" showColon="true" visible="{= !!${method} }"/><Text text="{method}" visible="{= !!${method} }" class="sapUiTinyMarginBottom"/>
       <Label text="{i18n>tool}" showColon="true" visible="{= !!${tool} }"/><Text text="{tool}" visible="{= !!${tool} }" class="sapUiTinyMarginBottom"/>
+      <Label text="{i18n>rule}" showColon="true" visible="{= !!${rule} }"/>
+      <Text text="{path: 'rule', formatter: 'format.pretty'}" visible="{= !!${rule} }" renderWhitespace="true" class="sapUiTinyMarginBottom"/>
       <Label text="{i18n>httpStatus}" showColon="true" visible="{= !!${status} }"/><Text text="{status}" visible="{= !!${status} }" class="sapUiTinyMarginBottom"/>
       <Label text="{i18n>arguments}" showColon="true" visible="{= ${arguments} !== undefined }"/>
       <Text text="{path: 'arguments', formatter: 'format.pretty'}" visible="{= ${arguments} !== undefined }" renderWhitespace="true"/>
