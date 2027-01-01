@@ -30,7 +30,8 @@ export class IdentityProvider {
       response_type: "code",
       client_id: this.#config.clientId,
       redirect_uri: this.redirectUri,
-      scope: google ? "openid email" : "openid email offline_access",
+      // Entra ID sends the object ID only with "profile", and an address there is not confirmed
+      scope: google ? "openid email" : this.#config.idClaim === "oid" ? "openid profile offline_access" : "openid email offline_access",
       state: values.state,
       nonce: values.nonce,
       code_challenge: sha256(values.verifier),
@@ -82,7 +83,9 @@ export class IdentityProvider {
     });
     if (nonce !== undefined && payload.nonce !== nonce) throw new Error("ID token has another nonce");
     const email = payload.email_verified === true && typeof payload.email === "string" && payload.email.includes("@") ? payload.email.toLowerCase() : "";
-    return { subject: payload.sub!, email, idToken, expires: payload.exp! * 1000 };
+    const subject = payload[this.#config.idClaim];
+    if (typeof subject !== "string" || !subject) throw new Error(`the ID token has no ${this.#config.idClaim}`);
+    return { subject, email, idToken, expires: payload.exp! * 1000 };
   }
 
   #discover(): Promise<Metadata> {

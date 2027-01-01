@@ -140,14 +140,14 @@ export class AuthorizationServer {
     const identity = await this.#provider.signIn(providerCode, pending.verifier, pending.nonce);
     const { people, admins, url, sessionHours } = this.#config;
     if (!isClientRequest(pending)) {
-      if (!admins.includes(identity.email)) return { ...refused, refused: identity };
+      if (!this.#people.isOn(admins, identity)) return { ...refused, refused: identity };
       this.#people.remember(identity);
       const session: Session = { id: randomToken(), client: uiClient, identity, ends: Date.now() + uiMs, revoked: false, access: [], refresh: [] };
       const uiToken = randomToken();
       this.#ui.set(sha256(uiToken), session, uiMs);
       return { location: `${url}/ui/`, session, uiToken };
     }
-    if (people.length && !people.includes(identity.email)) return { ...refused, refused: identity };
+    if (people.length && !this.#people.isOn(people, identity)) return { ...refused, refused: identity };
     this.#people.remember(identity);
     const session: Session = { id: randomToken(), client: pending.client, identity, ends: Date.now() + sessionHours * 3_600_000, revoked: false, access: [], refresh: [] };
     this.#keep(session);

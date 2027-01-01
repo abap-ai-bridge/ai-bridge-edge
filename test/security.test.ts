@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { readConfig } from "../src/config.ts";
 import { fakeOData } from "./fake-odata.ts";
 import { startUi } from "./setup.ts";
 
@@ -19,6 +20,30 @@ test("without a verified e-mail address rules do not silently fail to apply", as
   assert.match(await use(), /does not allow this tool/, "nobody knows whether this is Ben");
   await wish(cookie, "rule", { name: "S", people: ["sub:222"], tools: ["orders"] });
   assert.match(await use(), /secret data/, "a rule can name the ID of the account");
+});
+
+test("with Entra ID the object ID names a person everywhere, an address never does", async (t) => {
+  const change = { idClaim: "oid" as const, admins: ["sub:aa-1"], people: ["sub:aa-1", "ben@example.com"] };
+  const { signIn, signInUi, code, wish, call, provider, sap, log } = await startUi(t, change);
+  sap.state.tools = [{ name: "orders", inputSchema: {} }];
+  const as = (person: object) => Object.assign(provider, { person });
+  as({ sub: "app-1", oid: "AA-1", email: undefined });
+  const { cookie } = await signInUi();
+  assert.equal((await wish(cookie, "rule", { name: "R", people: ["sub:aa-1"], tools: [] })).status, 200);
+  const { access_token } = await signIn();
+  assert.match(await (await call(access_token, rpc("tools/call", { name: "orders" }))).text(), /does not allow this tool/);
+  for (const person of [{ sub: "aa-1", oid: "BB-2" }, { sub: "aa-1" }]) {
+    as({ ...person, email: undefined });
+    assert.equal((await code()).searchParams.get("code"), null);
+  }
+  assert.ok(log().some(({ outcome, person }) => outcome === "refused" && person === "sub:BB-2"), "the log shows the ID to enter");
+});
+
+test("the lists of people take addresses and account IDs, nothing else", () => {
+  const read = (more: Record<string, string>) => readConfig({ EDGE_URL: "http://localhost:8080", OIDC_CLIENT_ID: "a", OIDC_CLIENT_SECRET: "b", SAP_URL: "https://sap.example.com/x", ...more });
+  assert.deepEqual(read({ EDGE_ADMINS: "Anna@example.com, sub:AA-1" }).admins, ["anna@example.com", "sub:aa-1"]);
+  for (const EDGE_ADMINS of ["aa-1", "sub:", "sub:<object ID>", "anna@"]) assert.throws(() => read({ EDGE_ADMINS }), /EDGE_ADMINS/, EDGE_ADMINS);
+  assert.throws(() => read({ OIDC_ID_CLAIM: "email" }), /must be sub or oid/);
 });
 
 test("a renewed ID token without an e-mail address does not lift the rules", async (t) => {
