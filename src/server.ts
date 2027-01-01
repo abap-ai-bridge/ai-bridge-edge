@@ -31,7 +31,7 @@ const methods = [
 const maxFormBody = 16_384;
 const openPerMinute = 120; // requests without a sign-in, per address
 
-type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; /** the skill, page or prompt that is read */ target?: string; arguments?: unknown; trace?: string };
+type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; /** the skill, page, prompt or task */ target?: string; arguments?: unknown; trace?: string };
 
 export function createEdge(config: Config): Server {
   const people = new People(config.dataDir);
@@ -266,8 +266,8 @@ export function createEdge(config: Config): Server {
       const more = !odata.any ? undefined : call.method === "tools/list" ? await odata.list(idToken, allowed) : { tools: [], problems: [] };
       return bridge.all(request.headers, call.message, idToken, ofPerson, more);
     };
-    const [{ status, body: content, outcome, reason }, setting] = await Promise.all([answer(), ofBridge ? bridge.logSetting(call.tool!, idToken) : undefined]);
-    const isLogged = write({ outcome, status, ...(reason === undefined ? {} : { reason }) }, setting);
+    const [{ status, body: content, outcome, reason, isRoutine }, setting] = await Promise.all([answer(), ofBridge ? bridge.logSetting(call.tool!, idToken) : undefined]);
+    const isLogged = isRoutine || write({ outcome, status, ...(reason === undefined ? {} : { reason }) }, setting);
     // A change has its first entry already, and the client must hear that it was saved
     if (!isLogged && call.tool !== undefined && !ofBridge && !odata.writes(call.tool)) return rpcError(response, 503, call.id, -32000, "The log of the edge is not writable");
     response.statusCode = status;

@@ -67,6 +67,27 @@ test("several systems: every address leads back to its system, the texts stay un
   for (const wrong of [uri, "skill://ERP/check-orders/SKILL.md", "check-orders", 1]) assert.equal((await ask("resources/read", { uri: wrong })).error.code, -32602, String(wrong));
 });
 
+test("calls in the background: the number leads back to its system, waiting is not logged", async (t) => {
+  const { ask, ewm, erp, log } = await two(t);
+  const task = { taskId: "T1", status: "working", ttlMs: 1000 };
+  erp.state.call = { resultType: "task", ...task };
+  erp.state.more = { ...more, "tasks/get": task, "tasks/cancel": {} };
+  assert.equal((await ask("tools/call", { name: "erp_orders", _meta: { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } } })).result.taskId, "erp_T1");
+  assert.ok(erp.calls.some(({ body }) => body.includes("tools/call") && body.includes("modelcontextprotocol/tasks")), "SAP hears what the client can do");
+  assert.deepEqual([log().at(-1).outcome, log().at(-1).tool], ["started", "erp_orders"]);
+  const [before, lines] = [ewm.calls.length, log().length];
+  assert.equal((await ask("tasks/get", { taskId: "erp_T1" }, { "mcp-name": "erp_T1" })).result.taskId, "erp_T1");
+  assert.equal(JSON.parse(erp.calls.at(-1)!.body).params.taskId, "T1");
+  assert.equal(erp.calls.at(-1)!.headers["mcp-name"], "T1");
+  assert.equal(log().length, lines);
+  erp.state.more = { ...erp.state.more, "tasks/get": { ...task, status: "completed", result: { content: [] } } };
+  assert.equal((await ask("tasks/get", { taskId: "erp_T1" })).result.status, "completed");
+  assert.deepEqual([log().length, log().at(-1).target], [lines + 1, "erp_T1"]);
+  assert.ok((await ask("tasks/cancel", { taskId: "erp_T1" })).result);
+  assert.match((await ask("tasks/get", { taskId: "T1" })).error.message, /Unknown task/);
+  assert.equal(ewm.calls.length, before);
+});
+
 test("an older system beside a new one: its tools stay, the skills of the other one are offered", async (t) => {
   const { ask, ewm } = await two(t);
   ewm.state.more = { "server/discover": { capabilities: { tools: {} } }, "skills/list": undefined };

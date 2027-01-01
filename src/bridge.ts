@@ -1,12 +1,12 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { isToolName } from "./blocks.ts";
-import { capabilities, lists, reads, renamed, split, withPage } from "./content.ts";
+import { capabilities, lists, reads, renamed, split, withPage, type Name } from "./content.ts";
 import { readText } from "./http.ts";
 import { isObject, parseExact } from "./json.ts";
 import { actionOf } from "./questions.ts";
 import type { SapSystem } from "./sap.ts";
 
-export type Answer = { status: number; body?: string; outcome: "ok" | "refused" | "error" | "question"; reason?: string };
+export type Answer = { status: number; body?: string; outcome: "ok" | "refused" | "error" | "question" | "started"; reason?: string; /** not worth a line in the log */ isRoutine?: boolean };
 export type Tool = Record<string, unknown> & { name: string };
 /** How SAP wants a tool to be logged at the edge. Without level SAP says nothing, `known` is false if the tool was not in the list. */
 export type LogSetting = { known: boolean; level?: "full" | "short" | "none"; reads?: boolean };
@@ -60,6 +60,8 @@ export class Bridge {
       return { ...answer, status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) };
     }
     const result = isObject(content?.result) ? content.result : {};
+    if (result.resultType === "task")
+      return { ...answer, body: JSON.stringify({ ...content, result: renamed(result, system.alias) }), outcome: "started", reason: "runs in the background in SAP" };
     if (result.resultType === "input_required") return { ...answer, outcome: "question" };
     if (result.isError !== true) return answer;
     const action = actionOf(params);
@@ -74,13 +76,15 @@ export class Bridge {
     const target = typeof value === "string" ? this.#target(kind, value) : undefined;
     if (!target || !allowed.system(target.system.alias)) {
       const reason = target ? "no tool of this system in the rules of the person" : "unknown address";
-      return { status: 200, outcome: "refused", reason, body: errorBody(message.id, -32602, "Unknown resource") };
+      return { status: 200, outcome: "refused", reason, body: errorBody(message.id, -32602, kind === "taskId" ? "Unknown task" : "Unknown resource") };
     }
     const { system, name } = target;
     const own = { ...message, params: { ...params, [kind]: name } };
     const { answer, message: content } = await this.#send(system, { ...headers, ...(headers["mcp-name"] === undefined ? {} : { "mcp-name": name }) }, own, idToken);
     if (!isObject(content?.result)) return isObject(content?.error) ? { ...answer, outcome: "error", reason: "SAP refused it" } : answer;
-    return { ...answer, body: JSON.stringify({ ...content, result: renamed(content.result, system.alias) }) };
+    // Clients ask every few seconds
+    const isRoutine = message.method === "tasks/get" && content.result.status === "working";
+    return { ...answer, body: JSON.stringify({ ...content, result: renamed(content.result, system.alias) }), ...(isRoutine ? { isRoutine } : {}) };
   }
 
   /** initialize, server/discover, the lists and everything that SAP answers itself */
@@ -179,7 +183,7 @@ export class Bridge {
     return { status: 200, outcome: "ok", body: JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { ...modern, ...result } }) };
   }
 
-  #target(kind: "uri" | "name", value: string): { system: SapSystem; name: string } | undefined {
+  #target(kind: Name, value: string): { system: SapSystem; name: string } | undefined {
     const [only] = this.#bridged;
     if (only && !only.alias) return { system: only, name: value };
     const parts = split(kind, value); // an alias has no underscore
