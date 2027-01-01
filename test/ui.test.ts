@@ -109,3 +109,27 @@ test("the log and the access point are shown without secrets, files outside the 
   for (const path of ["..%2f..%2fpackage.json", "%2e%2e/%2e%2e/package.json", "..%5c..%5cpackage.json", "%00.html", "%zz.html"])
     assert.equal((await fetch(`${url}/ui/${path}`, { headers: { cookie } })).status, 404, path);
 });
+
+test("the interface consists of its own files only", async (t) => {
+  const { get } = await start(t);
+  const names = ["index.html", "style.css", "app.js", "dom.js", "texts.js"];
+  const content = await Promise.all(names.map(async (name) => {
+    const response = await get(`/ui/${name}`);
+    assert.equal(response.status, 200, name);
+    assert.match(response.headers.get("content-security-policy")!, /default-src 'none'; script-src 'self'; style-src 'self';.*trusted-types 'none'/);
+    return response.text();
+  }));
+  assert.deepEqual(content.join("\n").match(/\w+:\/\/[^"'\s]+/g), ["http://www.w3.org/2000/svg"], "nothing is loaded from elsewhere");
+  for (const path of ["tsconfig.json", "../package.json", "%2e%2e%2fpackage.json", "constructor", "%00"]) assert.equal((await get(`/ui/${path}`)).status, 404, path);
+});
+
+test("every text of the interface exists in both languages", () => {
+  const read = (name: string) => readFileSync(new URL(`../ui/${name}`, import.meta.url), "utf8");
+  const [english, german] = read("texts.js").split("export const german").map((part) => new Set([...part.matchAll(/^ {2}"([^"]+)":/gm)].map(([, key]) => key!)));
+  assert.deepEqual([...english!].sort(), [...german!].sort());
+  const used = [...(read("app.js") + read("dom.js")).matchAll(/(?:\btext\(|\b(?:head|title|hint|none|text): )"([\w.-]+)"/g)].map(([, key]) => key!);
+  assert.ok(used.length > 50);
+  assert.deepEqual(used.filter((key) => !english!.has(key)), []);
+  const events = ["call", "sign-in", "block", "unblock", "rule-saved", "rule-deleted", "odata-switched"].map((event) => `event.${event}`);
+  assert.deepEqual(events.filter((key) => !english!.has(key)), []);
+});

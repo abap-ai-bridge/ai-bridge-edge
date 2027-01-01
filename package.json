@@ -9,8 +9,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/main.ts",
-    "build:ui": "npm ci --prefix ui && npm run build --prefix ui",
-    "check": "tsc",
+    "check": "tsc && tsc -p ui",
     "unit": "node --test test/*.test.ts",
     "test": "npm run check && npm run unit"
   },

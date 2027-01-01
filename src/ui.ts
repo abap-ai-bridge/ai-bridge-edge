@@ -1,7 +1,5 @@
-import { createReadStream, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Blocks, isToolName } from "./blocks.ts";
 import type { Bridge } from "./bridge.ts";
 import type { Config } from "./config.ts";
@@ -13,11 +11,12 @@ import type { AuthorizationServer, Session } from "./oauth.ts";
 import type { People } from "./people.ts";
 import { readRule, type Rules } from "./rules.ts";
 
-const folder = fileURLToPath(new URL("../ui/dist/", import.meta.url));
-const types: Record<string, string> = {
-  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
-  ".xml": "application/xml; charset=utf-8", ".properties": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf",
-};
+/** All files of the interface. They are written by hand and need no build and no package. */
+const files = new Map(Object.entries({
+  "index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript", "dom.js": "text/javascript", "texts.js": "text/javascript",
+}).map(([name, type]) => [name, { type: `${type}; charset=utf-8`, content: readFileSync(new URL(`../ui/${name}`, import.meta.url)) }]));
+// Only own files, and no way to turn text into code
+const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 const maxLogEntries = 2_000;
 /** No change of the settings without a trace */
 const noLog = (response: ServerResponse): void => json(response, 503, { error: "log_not_writable" });
@@ -33,24 +32,12 @@ export class UserInterface {
   }
 
   file(path: string, response: ServerResponse): void {
-    let name: string;
-    try {
-      name = normalize(decodeURIComponent(path) || "index.html");
-    } catch {
-      name = "";
-    }
-    const file = join(folder, name.includes("\0") ? "" : name);
-    const type = types[extname(file)];
-    const info = type && file.startsWith(folder) ? statSync(file, { throwIfNoEntry: false }) : undefined;
-    if (!type || !info?.isFile()) {
-      const missing = name === "index.html";
-      return json(response, 404, { error: "not_found", ...(missing ? { error_description: "The interface is not built, run: npm run build:ui" } : {}) });
-    }
-    response.setHeader("Content-Type", type);
-    response.setHeader("Content-Length", info.size);
-    response.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-    if (name.startsWith("resources")) response.setHeader("Cache-Control", "public, max-age=86400");
-    createReadStream(file).on("error", () => response.destroy()).pipe(response);
+    const file = files.get(path || "index.html");
+    if (!file) return json(response, 404, { error: "not_found" });
+    response.setHeader("Content-Type", file.type);
+    response.setHeader("Content-Security-Policy", policy);
+    response.setHeader("Referrer-Policy", "no-referrer");
+    response.end(file.content);
   }
 
   async data(route: string, url: URL, request: IncomingMessage, response: ServerResponse, session: Session): Promise<void> {
