@@ -164,12 +164,18 @@ export function createEdge(config: Config): Server {
     const call = readCall(body);
     if (!call) return rpcError(response, 400, undefined, -32600, "Invalid request");
 
-    const write = (entry: Pick<LogEntry, "outcome" | "reason" | "status">): void => log.write({
-      event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
-      ...(call.tool === undefined ? {} : { tool: call.tool }),
-      ...(config.log === "full" && call.arguments !== undefined ? { arguments: call.arguments } : {}),
-      ms: Date.now() - started,
-    });
+    const ofBridge = call.tool !== undefined && !odata.owns(call.tool);
+    const write = (entry: Pick<LogEntry, "outcome" | "reason" | "status">, setting = ofBridge ? bridge.knownLogSetting(call.tool!) : { known: true }): void => {
+      // SAP decides per tool. If it says nothing the setting of the edge counts, and if nobody knows it the arguments stay out.
+      const level = setting.known ? setting.level ?? config.log : "short";
+      if (level === "none" && entry.outcome === "ok" && setting.reads) return;
+      log.write({
+        event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
+        ...(call.tool === undefined ? {} : { tool: call.tool }),
+        ...(level === "full" && call.arguments !== undefined ? { arguments: call.arguments } : {}),
+        ms: Date.now() - started,
+      });
+    };
 
     const wait = limiter.take(session.identity.subject);
     if (wait) {
@@ -212,8 +218,8 @@ export function createEdge(config: Config): Server {
       const more = !odata.any ? undefined : call.method === "tools/list" ? await odata.list(idToken, allowed) : { tools: [], problems: [] };
       return bridge.all(request.headers, call.message, idToken, (tool) => !odata.owns(tool) && allowed(tool), more);
     };
-    const { status, body: content, outcome, reason } = await answer();
-    write({ outcome, status, ...(reason === undefined ? {} : { reason }) });
+    const [{ status, body: content, outcome, reason }, setting] = await Promise.all([answer(), ofBridge ? bridge.logSetting(call.tool!, idToken) : undefined]);
+    write({ outcome, status, ...(reason === undefined ? {} : { reason }) }, setting);
     response.statusCode = status;
     if (content !== undefined) response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.end(content);

@@ -6,6 +6,8 @@ import type { SapSystem } from "./sap.ts";
 
 export type Answer = { status: number; body?: string; outcome: "ok" | "refused" | "error"; reason?: string };
 export type Tool = Record<string, unknown> & { name: string };
+/** How SAP wants a tool to be logged at the edge. Without level SAP says nothing, `known` is false if the tool was not in the list. */
+export type LogSetting = { known: boolean; level?: "full" | "short" | "none"; reads?: boolean };
 type Message = Record<string, unknown>;
 type Reply = { system: SapSystem; message?: Message; answer: Answer };
 
@@ -13,6 +15,8 @@ const versions = ["2026-07-28", "2025-11-25", "2025-06-18"];
 const maxAnswer = 20_000_000;
 // One system that does not answer must not hold up the tools of the others
 const listTimeoutMs = 10_000;
+const logSettingMs = 5 * 60_000;
+const logMember = "io.github.abap-ai-bridge/log"; // set by ZCL_AIB_MCP_PROTOCOL
 
 export const errorBody = (id: unknown, code: number, message: string): string =>
   JSON.stringify({ jsonrpc: "2.0", ...(id === undefined ? {} : { id }), error: { code, message } });
@@ -25,6 +29,8 @@ export class Bridge {
   readonly systems: SapSystem[];
   /** The systems with the ABAP AI Bridge */
   readonly #bridged: SapSystem[];
+  readonly #logSettings = new Map<string, LogSetting & { at: number }>();
+  #asked = 0;
 
   constructor(systems: SapSystem[]) {
     this.systems = systems;
@@ -64,8 +70,26 @@ export class Bridge {
     };
   }
 
+  /** From the last list. Lists come with the calls of all people, the setting is the same for everyone. */
+  knownLogSetting(tool: string): LogSetting {
+    return this.#logSettings.get(tool) ?? { known: false };
+  }
+
+  /** Asks SAP again after some minutes, so that a change there reaches the edge without a restart */
+  async logSetting(tool: string, idToken: string): Promise<LogSetting> {
+    const now = Date.now();
+    const known = this.#logSettings.get(tool);
+    const isOld = !known || now - known.at > logSettingMs;
+    // Once a minute is enough for tools that are in no list
+    if (isOld && (known || now - this.#asked > 60_000)) {
+      this.#asked = now;
+      await this.listTools(idToken, listTimeoutMs);
+    }
+    return this.knownLogSetting(tool);
+  }
+
   /** The tools for the web interface, with the systems that did not answer */
-  async listTools(idToken: string): Promise<{ tools: Tool[]; problems: string[] }> {
+  async listTools(idToken: string, timeoutMs?: number): Promise<{ tools: Tool[]; problems: string[] }> {
     const version = "2026-07-28";
     const message = {
       jsonrpc: "2.0", id: 1, method: "tools/list", params: {
@@ -76,7 +100,7 @@ export class Bridge {
       },
     };
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": version, "mcp-method": message.method };
-    const replies = await this.#ask(headers, message, idToken);
+    const replies = await this.#ask(headers, message, idToken, timeoutMs);
     const failed = replies.filter((reply) => !isObject(reply.message?.result));
     return {
       tools: replies.filter((reply) => !failed.includes(reply)).flatMap((reply) => this.#tools(reply)),
@@ -118,7 +142,15 @@ export class Bridge {
 
   #tools({ system, message }: Reply): Tool[] {
     const list = (message!.result as Message).tools;
-    return (Array.isArray(list) ? list : []).filter((tool): tool is Tool => isObject(tool) && isToolName(tool.name)).map((tool) => !system.alias ? tool : {
+    const tools = (Array.isArray(list) ? list : []).filter((tool): tool is Tool => isObject(tool) && isToolName(tool.name));
+    for (const tool of tools) {
+      const level = isObject(tool._meta) ? tool._meta[logMember] : undefined;
+      this.#logSettings.set(system.alias ? `${system.alias}_${tool.name}` : tool.name, {
+        known: true, at: Date.now(), reads: isObject(tool.annotations) && tool.annotations.readOnlyHint === true,
+        ...(level === "full" || level === "short" || level === "none" ? { level } : {}),
+      });
+    }
+    return tools.map((tool) => !system.alias ? tool : {
       ...tool, name: `${system.alias}_${tool.name}`, description: `[${system.label}] ${String(tool.description ?? "")}`.trimEnd(),
       ...(typeof tool.title === "string" ? { title: `${tool.title} (${system.alias})` } : {}),
     });
@@ -135,8 +167,8 @@ export class Bridge {
     return texts.filter(Boolean).join("\n\n");
   }
 
-  #ask(headers: IncomingHttpHeaders, message: Message, idToken: string): Promise<Reply[]> {
-    return Promise.all(this.#bridged.map((system) => this.#send(system, headers, message, idToken, this.systems.length > 1 ? listTimeoutMs : undefined)));
+  #ask(headers: IncomingHttpHeaders, message: Message, idToken: string, timeoutMs = this.systems.length > 1 ? listTimeoutMs : undefined): Promise<Reply[]> {
+    return Promise.all(this.#bridged.map((system) => this.#send(system, headers, message, idToken, timeoutMs)));
   }
 
   async #send(system: SapSystem, headers: IncomingHttpHeaders, message: Message, idToken: string, timeoutMs?: number): Promise<Reply> {

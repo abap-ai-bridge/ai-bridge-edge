@@ -36,16 +36,18 @@ test("the same tool of two systems appears twice, with the alias and the descrip
 
 test("a call reaches exactly one system, with the name that SAP knows", async (t) => {
   const { call, ewm, erp, log } = await two(t);
+  const used = ({ calls }: typeof ewm) => calls.filter(({ body }) => body.includes("tools/call")).length;
   const message = rpc("tools/call", { name: "erp_post_goods_receipt", arguments: { order: 1 } });
   assert.equal((await call(message, { "mcp-name": "erp_post_goods_receipt" })).status, 200);
-  assert.deepEqual([ewm.calls.length, erp.calls.length], [0, 1]);
-  assert.equal(JSON.parse(erp.calls[0]!.body).params.name, "post_goods_receipt");
-  assert.equal(erp.calls[0]!.headers["mcp-name"], "post_goods_receipt");
+  assert.deepEqual([ewm, erp].map(used), [0, 1]);
+  const posted = erp.calls.find(({ body }) => body.includes("tools/call"))!;
+  assert.equal(JSON.parse(posted.body).params.name, "post_goods_receipt");
+  assert.equal(posted.headers["mcp-name"], "post_goods_receipt");
   assert.equal(log().at(-1).tool, "erp_post_goods_receipt");
   for (const name of ["post_goods_receipt", "ERP_post_goods_receipt", "_post_goods_receipt", "xyz_post_goods_receipt"])
     assert.match(await (await call(rpc("tools/call", { name }))).text(), /Unknown tool/, name);
   assert.equal((await call(message, { "mcp-name": "EWM_post_goods_receipt" })).status, 400);
-  assert.deepEqual([ewm.calls.length, erp.calls.length], [0, 1]);
+  assert.deepEqual([ewm, erp].map(used), [0, 1]);
 });
 
 test("a system that fails takes only its own tools away", async (t) => {

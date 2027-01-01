@@ -79,6 +79,7 @@
                       <Column importance="High" width="16rem"><Text text="{i18n>tool}"/></Column>
                       <Column importance="Low"><Text text="{i18n>description}"/></Column>
                       <Column importance="Medium" width="11rem"><Text text="{i18n>kind}"/></Column>
+                      <Column importance="Low" width="9rem"><Text text="{i18n>logLevel}"/></Column>
                       <Column importance="High" width="10rem"><Text text="{i18n>status}"/></Column>
                       <Column importance="Medium" width="14rem"><Text text="{i18n>blockedBy}"/></Column>
                     </columns>
@@ -87,6 +88,7 @@
                         <ObjectIdentifier title="{name}"/>
                         <Text text="{= ${listed} ? ${description} : ${i18n>notListed} }" maxLines="3"/>
                         <Text text="{path: 'kind', formatter: '.kindText'}"/>
+                        <Text text="{path: 'log', formatter: '.logText'}"/>
                         <ObjectStatus text="{= ${blocked} ? ${i18n>blocked} : ${i18n>released} }" state="{= ${blocked} ? 'Error' : 'Success' }"/>
                         <VBox><Text text="{blockedBy}"/><Text text="{path: 'blockedAt', formatter: 'format.time'}"/></VBox>
                       </ColumnListItem>

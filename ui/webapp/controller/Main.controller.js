@@ -28,6 +28,7 @@ sap.ui.define([
     },
 
     kindText: function (kind) { return this._text("kind." + (kind ?? "")); },
+    logText: function (level) { return level ? this._text("log." + level) : ""; },
     eventText: function (event) { return event ? this._text("event." + event) : ""; },
     outcomeText: function (outcome) { return outcome ? this._text("outcome." + outcome) : ""; },
 
