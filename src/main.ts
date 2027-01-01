@@ -2,6 +2,8 @@ import { readConfig } from "./config.ts";
 import { createEdge } from "./server.ts";
 
 try {
+  // Older versions accept things that this one refuses, for example weak certificates
+  if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("Node.js 24 or newer is required");
   const config = readConfig(process.env);
   const server = createEdge(config);
   server.on("error", (error) => {

@@ -1,8 +1,8 @@
 # ABAP AI Bridge: Edge
 
-MCP server in front of SAP, for your own computer or network. People sign in with their Google account, and every call runs in SAP as their own user. Roles, tools and business logic stay in SAP: the edge can only take away, never grant.
+MCP server in front of SAP, for your own computer or network. People sign in with Google or Microsoft Entra ID, and every call runs in SAP as their own user. Roles, tools and business logic stay in SAP: the edge can only take away, never grant.
 
-**Status:** first version, in development, not for production. Tested against a simulated identity provider and a simulated SAP system, and with the official MCP client in protocol versions 2026-07-28 and 2025-11-25. **Not tested yet:** a real SAP system, real OData services, real Google accounts, Claude Code. All repositories: [overview](https://github.com/abap-ai-bridge/ai-bridge#all-repositories).
+**Status:** first version, in development, not for production. Tested against a simulated identity provider and a simulated SAP system, and with the official MCP client in protocol versions 2026-07-28 and 2025-11-25. **Not tested yet:** a real SAP system, real OData services, real Google or Entra ID accounts, Claude Code. All repositories: [overview](https://github.com/abap-ai-bridge/ai-bridge#all-repositories).
 
 | The edge does | The edge does not |
 | --- | --- |
@@ -16,8 +16,8 @@ MCP server in front of SAP, for your own computer or network. People sign in wit
 ## How the sign-in works
 
 1. The MCP client opens the browser at the edge. The edge shows which program asks.
-2. You sign in at Google. The edge gets an ID token.
-3. The client gets a token of the edge, never the one from Google.
+2. You sign in at Google or Entra ID. The edge gets an ID token.
+3. The client gets a token of the edge, never the one from there.
 4. With every call the edge sends the ID token to SAP. SAP checks it in `SOIDC` and logs on the mapped user.
 
 Tokens are only kept in memory. After a restart everyone signs in again.
@@ -29,6 +29,8 @@ Tokens are only kept in memory. After a restart everyone signs in again.
 - Node.js 24 or Docker, on a computer that reaches SAP and Google.
 
 ## Set up
+
+These steps are for Google. For Microsoft Entra ID see [Sign in with Microsoft Entra ID](docs/entra-id.md), it replaces steps 1 and 2.
 
 1. In the [Google Cloud Console](https://console.cloud.google.com/auth/clients) create an OAuth client of type **Web application**. Redirect address: `http://localhost:8080/callback`.
 2. In `SOIDC` enter this client ID, with the same settings as in the guide above. The client of the guide has another type and does not work here. `SOIDC` holds only one configuration per issuer and client. If there is already one for Google, you have to change its client ID, and sign-ins with the old one stop working. Ask the others who use the system first.
@@ -107,11 +109,15 @@ A rule also takes away everything that it does not name. If a person should keep
 
 ## Web interface
 
-People in `EDGE_ADMINS` (Google e-mail addresses, separated by commas) open `http://localhost:8080/ui/`. It is in English and German and looks like an SAP Fiori app. Without `EDGE_ADMINS` there is no interface. Docker builds it with the image. With Node.js run this once, and again after every update:
+People in `EDGE_ADMINS` (Google e-mail addresses or account IDs such as `sub:1234567890`, separated by commas) open `http://localhost:8080/ui/`. It is in English and German and looks like an SAP Fiori app. Without `EDGE_ADMINS` there is no interface. Docker builds it with the image. With Node.js run this once, and again after every update:
 
 ```
 npm run build:ui
 ```
+
+![Tools of two systems, one of them blocked](docs/images/tools.png)
+
+The pictures show simulated systems and invented people.
 
 | Tab | Content |
 | --- | --- |
@@ -129,9 +135,11 @@ A rule has a name, people and the tools that they may use. Rules only take away:
 - People **with a rule** may only use the tools in it, and only if SAP allows them too. Several rules of a person add up.
 - A rule without tools allows nothing. New tools in SAP are not in a rule automatically, except with *All tools of* a system.
 - A blocked tool stays blocked, whatever a rule says.
-- Rules name e-mail addresses that the provider has confirmed. If it confirms none, as some providers other than Google do, the person gets no tools as soon as there is any rule. Then write the ID of the account into the rule as the log shows it, for example `sub:1234567890`.
+- Rules name e-mail addresses that the provider has confirmed. If it confirms none, such as [Entra ID](docs/entra-id.md), the person gets no tools as soon as there is any rule. Then write the ID of the account into the rule as the log shows it, for example `sub:1234567890`.
 - If the address of an account changes, the session ends. Rules for the old address still restrict the person, OData needs a rule for the new one.
 - The interface marks addresses that have never signed in, a typing error would otherwise restrict nobody.
+
+![A rule with two people and their tools](docs/images/rule.png)
 
 Changes apply at once. Every change is in the log with the complete rule. You choose from the tools that your own SAP user may use, so the person who maintains rules needs a broad role in SAP.
 
@@ -162,7 +170,8 @@ For tools of the ABAP AI Bridge SAP can set the level per toolset or access poin
 
 | Setting | Meaning |
 | --- | --- |
-| `OIDC_ISSUER` | another OpenID Connect provider, for example Microsoft Entra ID or Keycloak. Not tested |
+| `OIDC_ISSUER` | another OpenID Connect provider: [Microsoft Entra ID](docs/entra-id.md), or for example Keycloak. Not tested |
+| `OIDC_ID_CLAIM` | the claim with the ID of the account, initially `sub`. `oid` for Entra ID |
 | `OIDC_CLIENT_SECRET_FILE` | reads the client secret from a file |
 | `EDGE_CLIENTS_FILE` | more MCP clients, see below |
 | `EDGE_TLS_CERT`, `EDGE_TLS_KEY` | HTTPS directly at the edge, PEM files |
@@ -173,7 +182,7 @@ For tools of the ABAP AI Bridge SAP can set the level per toolset or access poin
 
 ### Weak certificates
 
-Some test systems have a certificate with a key of only 1024 bits. Node.js refuses it. The better way is a new certificate in `STRUST`. If that is not possible, set `SAP_ALLOW_WEAK_KEY=yes`, or `"allowWeakKey": true` for the system in `systems.json`. It applies only to this system and only together with its certificate, never to the identity provider. Then somebody with great effort could compute the key and read the sign-ins on the way to SAP. Do not use it for production.
+Some test systems have a certificate with a key of only 1024 bits. Node.js refuses it. The better way is a new certificate in `STRUST`. If that is not possible, set `SAP_ALLOW_WEAK_KEY=yes`, or `"allowWeakKey": true` for the system in `systems.json`. It applies only to this system and only together with its certificate, never to the identity provider. Then somebody with great effort could compute the key and read the sign-ins on the way to SAP. They are valid for the other systems of the same edge too, so do not connect such a system next to one that needs more protection. Do not use it for production.
 
 ### More MCP clients
 

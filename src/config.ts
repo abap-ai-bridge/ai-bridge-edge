@@ -29,15 +29,17 @@ export type Config = {
   port: number;
   tls?: { cert: Buffer; key: Buffer };
   issuer: string;
+  /** Claim with the ID of the account. Microsoft Entra ID has the same `oid` for every app, its `sub` differs. */
+  idClaim: "sub" | "oid";
   clientId: string;
   clientSecret: string;
   systems: SystemConfig[];
   sapTimeoutMs: number;
   /** Requests come through a reverse proxy that adds X-Forwarded-For */
   behindProxy: boolean;
-  /** E-mail addresses that may sign in, empty: everyone whom SAP accepts */
+  /** Addresses or account IDs (`sub:`) that may sign in, empty: everyone whom SAP accepts */
   people: string[];
-  /** E-mail addresses that may use the web interface, empty: there is none */
+  /** Addresses or account IDs that may use the web interface, empty: there is none */
   admins: string[];
   clients: Client[];
   callsPerMinute: number;
@@ -80,7 +82,12 @@ export function readConfig(env: Env): Config {
   };
   const file = (name: string): Buffer | undefined => (env[name]?.trim() ? readFileSync(env[name].trim()) : undefined);
 
-  const addresses = (name: string): string[] => (env[name] ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  const names = (name: string): string[] => {
+    const list = (env[name] ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+    const wrong = list.find((entry) => !/^(sub:[^\s<>]+|[^\s<>@]+@[^\s<>@]+|\*)$/.test(entry));
+    if (wrong) throw new Error(`${name}: ${wrong} is neither an e-mail address nor an account ID with sub: in front`);
+    return list;
+  };
 
   const yesNo = (name: string): boolean => {
     const value = env[name]?.trim() || "no";
@@ -122,7 +129,9 @@ export function readConfig(env: Env): Config {
   if (!systems.length) throw new Error("EDGE_SYSTEMS_FILE is empty");
   if (new Set(systems.map(({ alias }) => alias.toLowerCase())).size < systems.length) throw new Error("EDGE_SYSTEMS_FILE: every alias must be different");
 
-  const people = addresses("EDGE_PEOPLE");
+  const people = names("EDGE_PEOPLE");
+  const idClaim = env.OIDC_ID_CLAIM?.trim() || "sub";
+  if (idClaim !== "sub" && idClaim !== "oid") throw new Error("OIDC_ID_CLAIM must be sub or oid");
   // At an address for others everybody with an account at the provider could sign in
   if (!people.length && !isLoopback(own)) throw new Error("EDGE_PEOPLE is missing: who may sign in? * stands for everyone whom SAP accepts");
 
@@ -133,13 +142,14 @@ export function readConfig(env: Env): Config {
     port: number("EDGE_PORT", 8080, 65535),
     ...(cert && key ? { tls: { cert, key } } : {}),
     issuer,
+    idClaim,
     clientId: required("OIDC_CLIENT_ID"),
     clientSecret: secret || required("OIDC_CLIENT_SECRET"),
     systems,
     sapTimeoutMs: number("SAP_TIMEOUT_SECONDS", 60, 600) * 1000,
     behindProxy: yesNo("EDGE_BEHIND_PROXY"),
     people: people.includes("*") ? [] : people,
-    admins: addresses("EDGE_ADMINS"),
+    admins: names("EDGE_ADMINS"),
     clients: [claudeCode, ...readClients(file("EDGE_CLIENTS_FILE"))],
     callsPerMinute: number("EDGE_CALLS_PER_MINUTE", 60, 100_000),
     sessionHours: number("EDGE_SESSION_HOURS", 168, 8760),

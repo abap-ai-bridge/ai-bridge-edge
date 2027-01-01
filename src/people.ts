@@ -39,6 +39,11 @@ export class People {
     return { now: [...(email ? [email] : []), own], ever: [...ever, own], hasAddress: ever.size > 0 };
   }
 
+  /** Is the person on a list of the settings? Only the address of now counts there. */
+  isOn(list: string[], identity: Identity): boolean {
+    return this.names(identity).now.some((name) => list.includes(name.toLowerCase()));
+  }
+
   /** Has somebody signed in with this name? `sub:` names are not checked, they come from the log. */
   isKnown(name: string): boolean {
     return name.startsWith("sub:") || [...this.#seen.values()].some((addresses) => addresses.includes(name));
