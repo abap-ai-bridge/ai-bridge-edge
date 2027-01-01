@@ -169,7 +169,7 @@ test("pages of SAP never reach the client, and a missing SAP user is no reason t
   assert.match(await unknown.text(), /assigned to an SAP user/);
   Object.assign(sap.state, { status: 500, html: true });
   const failed = await call(access_token);
-  assert.equal(failed.status, 502);
+  assert.equal(failed.status, 200, "an answer for the model: nobody knows what SAP did before the error page");
   assert.doesNotMatch(await failed.text(), /internals/);
   sap.server.closeAllConnections();
   await new Promise((resolve) => sap.server.close(resolve));

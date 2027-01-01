@@ -54,13 +54,14 @@ export async function fakeProvider() {
 /** The bridge in SAP: remembers what arrived and answers like ZCL_AIB_MCP_PROTOCOL */
 export async function fakeSap() {
   const calls: { headers: IncomingHttpHeaders; body: string; person: string }[] = [];
-  const state: { status: number; html: boolean; tools?: object[] } = { status: 200, html: false };
+  const state: { status: number; html: boolean; delay?: number; tools?: object[] } = { status: 200, html: false };
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
     const token = (request.headers.authorization ?? "").slice(7);
     const person = JSON.parse(Buffer.from(token.split(".")[1] ?? "e30", "base64url").toString()).sub as string;
     calls.push({ headers: request.headers, body, person });
+    if (state.delay) await new Promise((resolve) => setTimeout(resolve, state.delay));
     response.setHeader("Set-Cookie", "SAP_SESSIONID=secret");
     if (state.html || state.status === 401) return response.writeHead(state.status, { "content-type": "text/html" }).end("<html>SAP internals</html>");
     const message = JSON.parse(body);

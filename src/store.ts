@@ -12,6 +12,13 @@ export class ExpiringMap<T> {
     this.#max = max;
   }
 
+  /** No room for one more, unlike set() this pushes nobody out */
+  get isFull(): boolean {
+    const now = Date.now();
+    if (this.#entries.size >= this.#max) for (const [old, entry] of this.#entries) if (entry.expires <= now) this.#entries.delete(old);
+    return this.#entries.size >= this.#max;
+  }
+
   set(key: string, value: T, ttlMs: number): void {
     const now = Date.now();
     this.#entries.delete(key);

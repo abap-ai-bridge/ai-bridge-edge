@@ -31,6 +31,8 @@ export type Config = {
   clientSecret: string;
   systems: SystemConfig[];
   sapTimeoutMs: number;
+  /** Requests come through a reverse proxy that adds X-Forwarded-For */
+  behindProxy: boolean;
   /** E-mail addresses that may sign in, empty: everyone whom SAP accepts */
   people: string[];
   /** E-mail addresses that may use the web interface, empty: there is none */
@@ -110,6 +112,12 @@ export function readConfig(env: Env): Config {
   if (!systems.length) throw new Error("EDGE_SYSTEMS_FILE is empty");
   if (new Set(systems.map(({ alias }) => alias.toLowerCase())).size < systems.length) throw new Error("EDGE_SYSTEMS_FILE: every alias must be different");
 
+  const people = addresses("EDGE_PEOPLE");
+  // At an address for others everybody with an account at the provider could sign in
+  if (!people.length && !isLoopback(own)) throw new Error("EDGE_PEOPLE is missing: who may sign in? * stands for everyone whom SAP accepts");
+  const proxy = env.EDGE_BEHIND_PROXY?.trim() || "no";
+  if (proxy !== "yes" && proxy !== "no") throw new Error("EDGE_BEHIND_PROXY must be yes or no");
+
   const secret = file("OIDC_CLIENT_SECRET_FILE")?.toString("utf8").trim();
   return {
     url: own.origin,
@@ -121,7 +129,8 @@ export function readConfig(env: Env): Config {
     clientSecret: secret || required("OIDC_CLIENT_SECRET"),
     systems,
     sapTimeoutMs: number("SAP_TIMEOUT_SECONDS", 60, 600) * 1000,
-    people: addresses("EDGE_PEOPLE"),
+    behindProxy: proxy === "yes",
+    people: people.includes("*") ? [] : people,
     admins: addresses("EDGE_ADMINS"),
     clients: [claudeCode, ...readClients(file("EDGE_CLIENTS_FILE"))],
     callsPerMinute: number("EDGE_CALLS_PER_MINUTE", 60, 100_000),
@@ -150,13 +159,15 @@ function readServices(value: unknown, where: string, address: (name: string, val
   return services;
 }
 
+const isSafeRedirect = (uri: unknown): boolean => typeof uri === "string" && URL.canParse(uri) && (new URL(uri).protocol !== "http:" || isLoopback(new URL(uri)));
+
 function readClients(content: Buffer | undefined): Client[] {
   if (!content) return [];
   return readList(content, "EDGE_CLIENTS_FILE").map((entry) => {
     const uris = entry.redirectUris;
     if (typeof entry.id !== "string" || !entry.id || typeof entry.name !== "string" || !entry.name
-      || !Array.isArray(uris) || !uris.length || !uris.every((uri) => typeof uri === "string" && URL.canParse(uri)))
-      throw new Error("EDGE_CLIENTS_FILE: every entry needs id, name and redirectUris");
+      || !Array.isArray(uris) || !uris.length || !uris.every(isSafeRedirect))
+      throw new Error("EDGE_CLIENTS_FILE: every entry needs id, name and redirectUris, and these start with https:// or belong to this computer");
     return { id: entry.id, name: entry.name, redirectUris: uris };
   });
 }

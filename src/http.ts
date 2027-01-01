@@ -15,7 +15,7 @@ export async function readBody(message: IncomingMessage, max: number): Promise<B
 
 export const readText = async (message: IncomingMessage, max: number): Promise<string> => (await readBody(message, max)).toString("utf8");
 
-export const person = (identity: { email: string; subject: string }): string => identity.email || identity.subject;
+export const person = (identity: { email: string; subject: string }): string => identity.email || `sub:${identity.subject}`;
 
 export function json(response: ServerResponse, status: number, body: object): void {
   response.statusCode = status;

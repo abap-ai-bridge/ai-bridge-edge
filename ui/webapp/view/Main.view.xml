@@ -118,7 +118,10 @@
                     <items>
                       <ColumnListItem type="Navigation" press=".onEditRule">
                         <ObjectIdentifier title="{name}"/>
-                        <Text text="{path: 'people', formatter: 'format.list'}"/>
+                        <VBox>
+                          <Text text="{path: 'people', formatter: 'format.list'}"/>
+                          <ObjectStatus state="Warning" text="{parts: ['unknown', 'i18n>neverSignedIn'], formatter: 'format.unknown'}" visible="{= ${unknown}.length > 0 }"/>
+                        </VBox>
                         <Text text="{parts: ['tools', 'i18n>noTools'], formatter: 'format.list'}"/>
                       </ColumnListItem>
                     </items>

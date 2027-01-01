@@ -48,6 +48,17 @@ export class ODataServices {
     }
   }
 
+  get isUsed(): boolean {
+    return Object.keys(this.#switches).length > 0;
+  }
+
+  /** The system has another alias now */
+  rename(from: string, to: string): void {
+    const next = Object.fromEntries(Object.entries(this.#switches).map(([key, state]) => [key.startsWith(`${from}/`) ? `${to}${key.slice(from.length)}` : key, state]));
+    writeJson(this.#file, next);
+    this.#switches = next;
+  }
+
   get any(): boolean {
     return this.#services.length > 0;
   }
@@ -101,6 +112,7 @@ export class ODataServices {
       if (!isObject(args)) throw new Refused("arguments must be an object");
       const content = operation === "read" ? await this.#read(service, entity, version, args, idToken) : await this.#write(service, entity, version, operation, args, idToken);
       const text = JSON.stringify(content);
+      if (text.length > maxText && operation !== "read") return answer({ content: [{ type: "text", text: '{"done":true}' }], structuredContent: { done: true }, isError: false }, "ok");
       if (text.length > maxText) throw new Refused("The answer is too long. Ask for fewer rows or fewer fields with select.");
       return answer({ content: [{ type: "text", text }], structuredContent: content, isError: false }, "ok");
     } catch (error) {
@@ -131,14 +143,15 @@ export class ODataServices {
     return { entities: lists.flat(), problems };
   }
 
-  /** false: there is no such service */
-  set(serviceId: string, entity: string, state: Switch): boolean {
-    if (!this.#services.some(({ id }) => id === serviceId) || !/^\w{1,100}$/.test(entity)) return false;
+  knows(serviceId: string, entity: string): boolean {
+    return this.#services.some(({ id }) => id === serviceId) && /^\w{1,100}$/.test(entity);
+  }
+
+  set(serviceId: string, entity: string, state: Switch): void {
     const next = { ...this.#switches, [`${serviceId}/${entity}`]: state };
     if (!state.read && !state.write) delete next[`${serviceId}/${entity}`];
     writeJson(this.#file, next);
     this.#switches = next;
-    return true;
   }
 
   #switch(service: Service, entity: string): Switch {
@@ -233,8 +246,13 @@ export class ODataServices {
     if (reply.status === 428) throw new Refused("Nothing was changed. Read the row first and send its @etag as etag.");
     if (reply.status === 412) throw new Refused("Nothing was changed. Somebody else has changed the row, read it again.");
     const saved = reply.status >= 200 && reply.status < 300;
-    if (saved && (operation !== "create" || !isJson(reply))) return { done: true };
-    return { done: true, row: clean(content(reply, version), entity, reply.headers.etag) };
+    if (!saved) content(reply, version);
+    if (!saved || operation !== "create") return { done: saved };
+    try {
+      return { done: true, row: clean(content(reply, version), entity, reply.headers.etag) };
+    } catch {
+      return { done: true }; // saved, only the answer is not readable
+    }
   }
 
   async #fetch(service: Service, resource: string, idToken: string, options: { method?: string; headers: Record<string, string>; query?: Record<string, string>; body?: string | undefined; timeoutMs?: number }): Promise<Reply> {

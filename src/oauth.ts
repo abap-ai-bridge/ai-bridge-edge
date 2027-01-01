@@ -1,5 +1,6 @@
 import { isLoopback, type Client, type Config } from "./config.ts";
 import { type Identity, type IdentityProvider, SignInExpired } from "./oidc.ts";
+import type { People } from "./people.ts";
 import { ExpiringMap, randomToken, sha256 } from "./store.ts";
 
 /** Answer of the token endpoint, or an error that the client understands */
@@ -15,12 +16,15 @@ const uiClient: Client = { id: "", name: "Edge", redirectUris: [] };
 
 type Request = { client: Client; redirectUri: string; challenge: string; state?: string };
 type Pending = Partial<Request> & { browser: string; nonce: string; verifier: string; confirmed: boolean };
-type Code = Request & { session: Session };
+type Code = Request & { session: Session; used?: boolean };
 export type Session = {
   client: Client;
   identity: Identity;
   ends: number;
   revoked: boolean;
+  /** Keys of the valid tokens, the oldest first */
+  access: string[];
+  refresh: string[];
   refreshing?: Promise<Identity>;
 };
 type RefreshToken = { session: Session; replacedAt?: number };
@@ -31,18 +35,24 @@ const uiMs = 8 * 60 * 60_000;
 const accessMs = 60 * 60_000;
 // Several windows of a client can refresh at the same moment
 const reuseGraceMs = 30_000;
+const maxTokens = 10; // per session and kind
+const maxSessions = 20; // per person
+const maxState = 2_000;
 
 /** Authorization server towards MCP clients. All state is in memory, a restart asks everyone to sign in again. */
 export class AuthorizationServer {
   readonly #config: Config;
   readonly #provider: IdentityProvider;
-  readonly #pending = new ExpiringMap<Pending>(1_000);
+  readonly #people: People;
+  readonly #pending = new ExpiringMap<Pending>(20_000);
   readonly #codes = new ExpiringMap<Code>(1_000);
   readonly #access = new ExpiringMap<Session>(20_000);
   readonly #ui = new ExpiringMap<Session>(1_000);
   readonly #refresh = new ExpiringMap<RefreshToken>(20_000);
+  readonly #sessions = new Map<string, Session[]>();
 
-  constructor(config: Config, provider: IdentityProvider) {
+  constructor(config: Config, provider: IdentityProvider, people: People) {
+    this.#people = people;
     this.#config = config;
     this.#provider = provider;
   }
@@ -86,10 +96,11 @@ export class AuthorizationServer {
     this.#checkResource(query);
     const id = randomToken();
     const state = query.get("state");
-    this.#pending.set(id, {
+    if ((state?.length ?? 0) > maxState) throw new OAuthError("invalid_request", "The state is too long");
+    this.#wait(id, {
       client, redirectUri, challenge, browser, nonce: randomToken(), verifier: randomToken(), confirmed: false,
       ...(state === null ? {} : { state }),
-    }, pendingMs);
+    });
     return { id, client, redirectHost: new URL(redirectUri).host };
   }
 
@@ -97,7 +108,7 @@ export class AuthorizationServer {
   async startUi(browser: string): Promise<string> {
     const id = randomToken();
     const pending: Pending = { browser, nonce: randomToken(), verifier: randomToken(), confirmed: true };
-    this.#pending.set(id, pending, pendingMs);
+    this.#wait(id, pending);
     return this.#provider.authorizationUrl({ state: id, nonce: pending.nonce, verifier: pending.verifier });
   }
 
@@ -115,7 +126,7 @@ export class AuthorizationServer {
   }
 
   /** Step 3: the provider sends the browser back */
-  async finish(query: URLSearchParams, browser: string): Promise<{ location: string; session?: Session; uiToken?: string }> {
+  async finish(query: URLSearchParams, browser: string): Promise<{ location: string; session?: Session; uiToken?: string; refused?: Identity }> {
     const id = query.get("state") ?? "";
     const pending = this.#own(id, browser);
     if (!pending.confirmed) throw new OAuthError("invalid_request", "The sign-in was not confirmed");
@@ -126,14 +137,17 @@ export class AuthorizationServer {
     const identity = await this.#provider.signIn(providerCode, pending.verifier, pending.nonce);
     const { people, admins, url, sessionHours } = this.#config;
     if (!isClientRequest(pending)) {
-      if (!admins.includes(identity.email)) return refused;
-      const session: Session = { client: uiClient, identity, ends: Date.now() + uiMs, revoked: false };
+      if (!admins.includes(identity.email)) return { ...refused, refused: identity };
+      this.#people.remember(identity);
+      const session: Session = { client: uiClient, identity, ends: Date.now() + uiMs, revoked: false, access: [], refresh: [] };
       const uiToken = randomToken();
       this.#ui.set(sha256(uiToken), session, uiMs);
       return { location: `${url}/ui/`, session, uiToken };
     }
-    if (people.length && !people.includes(identity.email)) return refused;
-    const session: Session = { client: pending.client, identity, ends: Date.now() + sessionHours * 3_600_000, revoked: false };
+    if (people.length && !people.includes(identity.email)) return { ...refused, refused: identity };
+    this.#people.remember(identity);
+    const session: Session = { client: pending.client, identity, ends: Date.now() + sessionHours * 3_600_000, revoked: false, access: [], refresh: [] };
+    this.#keep(session);
     const code = randomToken();
     this.#codes.set(sha256(code), { ...pending, session }, codeMs);
     return { location: back(pending, url, { code }), session };
@@ -168,15 +182,18 @@ export class AuthorizationServer {
     try {
       session.identity = await session.refreshing;
     } catch (error) {
-      if (error instanceof SignInExpired) session.revoked = true;
+      if (error instanceof SignInExpired) this.#end(session);
       throw error;
     }
     return session.identity.idToken;
   }
 
   #redeem(form: URLSearchParams): object {
-    const code = this.#codes.take(sha256(form.get("code") ?? ""));
-    if (!code || code.client.id !== form.get("client_id") || code.redirectUri !== form.get("redirect_uri")
+    const code = this.#codes.get(sha256(form.get("code") ?? ""));
+    if (code?.used) this.#end(code.session); // somebody may have copied it
+    const first = code !== undefined && !code.used;
+    if (code) code.used = true;
+    if (!first || code.client.id !== form.get("client_id") || code.redirectUri !== form.get("redirect_uri")
       || code.challenge !== sha256(form.get("code_verifier") ?? ""))
       throw new OAuthError("invalid_grant", "The code is not valid");
     return this.#issue(code.session);
@@ -187,7 +204,7 @@ export class AuthorizationServer {
     if (!old || !isAlive(old.session) || old.session.client.id !== form.get("client_id"))
       throw new OAuthError("invalid_grant", "Sign in again");
     if (old.replacedAt !== undefined && Date.now() - old.replacedAt > reuseGraceMs) {
-      old.session.revoked = true; // a used token came back late: somebody may have copied it
+      this.#end(old.session); // a used token came back late: somebody may have copied it
       throw new OAuthError("invalid_grant", "Sign in again");
     }
     old.replacedAt ??= Date.now();
@@ -201,7 +218,31 @@ export class AuthorizationServer {
     const ttl = Math.min(accessMs, left);
     this.#access.set(sha256(access), session, ttl);
     this.#refresh.set(sha256(refresh), { session }, left);
+    session.access.push(sha256(access));
+    session.refresh.push(sha256(refresh));
+    // One session must not take the room of the others
+    for (const old of session.access.splice(0, session.access.length - maxTokens)) this.#access.delete(old);
+    for (const old of session.refresh.splice(0, session.refresh.length - maxTokens)) this.#refresh.delete(old);
     return { access_token: access, token_type: "Bearer", expires_in: Math.floor(ttl / 1000), refresh_token: refresh };
+  }
+
+  #wait(id: string, pending: Pending): void {
+    if (this.#pending.isFull) throw new OAuthError("temporarily_unavailable", "Too many sign-ins at the moment");
+    this.#pending.set(id, pending, pendingMs);
+  }
+
+  #keep(session: Session): void {
+    const { subject } = session.identity;
+    for (const [person, sessions] of this.#sessions) if (!sessions.some(isAlive)) this.#sessions.delete(person);
+    const own = [...(this.#sessions.get(subject) ?? []).filter(isAlive), session];
+    for (const old of own.splice(0, own.length - maxSessions)) this.#end(old);
+    this.#sessions.set(subject, own);
+  }
+
+  #end(session: Session): void {
+    session.revoked = true;
+    for (const key of session.access.splice(0)) this.#access.delete(key);
+    for (const key of session.refresh.splice(0)) this.#refresh.delete(key);
   }
 
   /** The browser that started must be the one that continues, otherwise a link could sign in somebody else's client */
