@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readJson, writeJson } from "./files.ts";
 import { isObject } from "./json.ts";
 
 export type Block = { by: string; at: string };
@@ -11,8 +11,8 @@ export class Blocks {
 
   constructor(dataDir: string) {
     this.#file = join(dataDir, "blocked-tools.json");
-    if (!existsSync(this.#file)) return;
-    const content: unknown = JSON.parse(readFileSync(this.#file, "utf8"));
+    const content = readJson(this.#file);
+    if (content === undefined) return;
     if (!isObject(content)) throw new Error(`${this.#file} is damaged`);
     for (const [tool, value] of Object.entries(content)) {
       const { by, at } = isObject(value) ? value : {};
@@ -37,8 +37,7 @@ export class Blocks {
     const next = new Map(this.#tools);
     if (by === undefined) next.delete(tool);
     else if (!next.has(tool)) next.set(tool, { by, at: new Date().toISOString() });
-    writeFileSync(`${this.#file}.new`, JSON.stringify(Object.fromEntries(next), undefined, 2), { mode: 0o600 });
-    renameSync(`${this.#file}.new`, this.#file);
+    writeJson(this.#file, Object.fromEntries(next));
     this.#tools.clear();
     for (const [name, block] of next) this.#tools.set(name, block);
   }

@@ -9,7 +9,7 @@ MCP server in front of SAP, for your own computer or network. People sign in wit
 | sign-in with OAuth, as MCP clients expect it | hold SAP passwords or a technical user |
 | pass calls on with the ID token of the person | grant authorizations |
 | limit calls per person | change messages, except for blocked tools and the alias of a system |
-| block tools | add tools |
+| block tools, for everyone or by person | add tools |
 | write its own log | log returned data |
 | switch everything off with one file | keep business data |
 
@@ -84,10 +84,22 @@ npm run build:ui
 | Tab | Content |
 | --- | --- |
 | Tools | The tools that your own SAP user may use. **Block** takes a tool away from everyone who comes through this edge: it disappears from the list, and calls are refused at once |
+| Permissions | Rules about who may use which tools, see below |
 | Access points | The connected systems and access points with their settings |
 | Log | The log of the edge, up to 31 days |
 
-Blocks are in `data/blocked-tools.json`. They only apply at the edge, not to people who call SAP directly.
+### Permissions
+
+A rule has a name, people and the tools that they may use. Rules only take away:
+
+- People **without a rule** may use everything that SAP allows them.
+- People **with a rule** may only use the tools in it, and only if SAP allows them too. Several rules of a person add up.
+- A rule without tools allows nothing. New tools in SAP are not in a rule automatically, except with *All tools of* a system.
+- A blocked tool stays blocked, whatever a rule says.
+
+Changes apply at once. Every change is in the log with the complete rule. You choose from the tools that your own SAP user may use, so the person who maintains rules needs a broad role in SAP.
+
+Blocks and rules are in `data/blocked-tools.json` and `data/rules.json`. Back them up: without these files nobody is restricted. They only apply at the edge, not to people who call SAP directly.
 
 ## Operation
 

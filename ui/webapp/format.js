@@ -6,6 +6,7 @@ sap.ui.define(["sap/base/strings/formatMessage", "sap/ui/core/format/DateFormat"
     time: (value) => value ? DateFormat.getDateTimeInstance({ style: "medium" }).format(new Date(value)) : "",
     state: (outcome) => states[outcome] ?? "None",
     people: (count, list, all) => count ? formatMessage(list ?? "", [count]) : all,
+    list: (values, none) => values?.length ? values.join(", ") : none ?? "",
     pretty: (value) => value === undefined ? "" : JSON.stringify(value, undefined, 2)
   };
 });

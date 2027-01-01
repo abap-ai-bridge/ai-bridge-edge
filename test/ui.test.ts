@@ -3,9 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Blocks } from "../src/blocks.ts";
-import type { Config } from "../src/config.ts";
 import { createEdge } from "../src/server.ts";
-import { setup } from "./setup.ts";
+import { setup, startUi } from "./setup.ts";
 
 const tools = [
   { name: "orders", description: "Orders", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
@@ -13,20 +12,11 @@ const tools = [
 ];
 const message = (method: string, params?: object) => ({ jsonrpc: "2.0", id: 7, method, ...(params ? { params } : {}) });
 
-async function start(t: TestContext, change: Partial<Config> = {}) {
-  const all = await setup(t, { admins: ["anna@example.com"], ...change });
+async function start(t: TestContext) {
+  const all = await startUi(t);
   all.sap.state.tools = tools;
-  const { get, fromProvider, url, config } = all;
-  const signInUi = async () => {
-    const begin = await get("/ui/");
-    const cookie = begin.headers.get("set-cookie")!.split(";")[0]!;
-    const back = await fromProvider(begin.headers.get("location")!);
-    const done = await get(back.pathname + back.search, { cookie });
-    return { location: done.headers.get("location"), cookie: done.headers.get("set-cookie")?.split(";")[0] ?? "" };
-  };
-  const block = (cookie: string, body: object, headers: Record<string, string> = {}) => fetch(`${url}/ui/api/block`, {
-    method: "POST", headers: { cookie, origin: config.url, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-  return { ...all, signInUi, block };
+  const block = (cookie: string, body: object, headers?: Record<string, string>) => all.wish(cookie, "block", body, headers);
+  return { ...all, block };
 }
 
 test("without EDGE_ADMINS there is no interface", async (t) => {
@@ -59,7 +49,7 @@ test("a blocked tool disappears from the list and is refused, also after a resta
   assert.deepEqual(await names(), ["orders"]);
   const before = sap.calls.length;
   const refused = await call(access_token, message("tools/call", { name: "release", arguments: {} }));
-  assert.match(await refused.text(), /"id":7.*blocked at the edge/);
+  assert.match(await refused.text(), /"id":7.*not allow this tool: blocked/);
   assert.equal(sap.calls.length, before);
   assert.equal(log().at(-1).reason, "blocked");
   assert.equal((await call(access_token, message("tools/call", { name: "orders" }))).status, 200);
@@ -78,7 +68,7 @@ test("names that SAP could read as another tool do not get past a block", async 
   const { signIn, call, sap } = await start(t);
   const { access_token } = await signIn();
   for (const name of ["release ", " release", "release\u0000", "", ["release"], 1, undefined])
-    assert.match(await (await call(access_token, message("tools/call", { name }))).text(), /Invalid tool name/);
+    assert.match(await (await call(access_token, message("tools/call", { name }))).text(), /no valid tool name/);
   assert.equal(sap.calls.length, 0);
 });
 

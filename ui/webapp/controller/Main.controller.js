@@ -7,7 +7,7 @@ sap.ui.define([
 
   return Controller.extend("aib.edge.controller.Main", {
     onInit: function () {
-      const data = new JSONModel({ tools: [], access: [], log: [] });
+      const data = new JSONModel({ tools: [], rules: [], access: [], log: [] });
       data.setSizeLimit(10000);
       this.getView().setModel(data);
       this.getView().setModel(new JSONModel({ tab: "tools", search: "", status: "", kind: "", outcome: "", days: "1", person: "", filterText: "" }), "view");
@@ -33,6 +33,7 @@ sap.ui.define([
       this._set("search", "");
       this._filter();
       if (this._view("tab") === "log") this.onLoadLog();
+      if (this._view("tab") === "rules") this.onLoadRules();
     },
 
     onFilter: function () { this._filter(); },
@@ -83,6 +84,56 @@ sap.ui.define([
       this._change(this._selected().filter(({ blocked }) => blocked).map(({ name }) => name), false);
     },
 
+    onLoadRules: function () {
+      this._run(async () => {
+        this.getView().getModel().setProperty("/rules", await this._get("rules"));
+        this.byId("ruleTable").removeSelections(true);
+        this.onSelectRule();
+        this._filter();
+      });
+    },
+
+    onSelectRule: function () { this._set("canDelete", this.byId("ruleTable").getSelectedItem() !== null); },
+    onCreateRule: function () { this._editRule({ name: "", people: [], tools: [] }); },
+    onEditRule: function (event) { this._editRule(event.getSource().getBindingContext().getObject()); },
+    onCancelRule: async function () { (await this._ruleDialog).close(); },
+
+    onSaveRule: function () {
+      this._run(async () => {
+        const { id, name, people, tools } = this._rule.getData();
+        await this._post("rule", { id, name, people: people.toLowerCase().split(/[\s,;]+/).filter(Boolean), tools });
+        (await this._ruleDialog).close();
+        MessageToast.show(this._text("saved"));
+        this.onLoadRules();
+      });
+    },
+
+    onDeleteRule: function () {
+      const { id, name } = this.byId("ruleTable").getSelectedItem().getBindingContext().getObject();
+      const remove = this._text("delete");
+      MessageBox.warning(this._text("deleteQuestion", [name]), {
+        actions: [remove, MessageBox.Action.CANCEL], emphasizedAction: remove,
+        onClose: (action) => {
+          if (action === remove) this._run(async () => { await this._post("rule/delete", { id }); this.onLoadRules(); });
+        }
+      });
+    },
+
+    _editRule: async function (rule) {
+      const data = this.getView().getModel().getData();
+      const known = [...new Set([...data.tools.map(({ name }) => name), ...rule.tools.filter((name) => !name.endsWith("_*"))])].sort();
+      const choice = [
+        ...data.access.filter(({ alias }) => alias).map(({ alias }) => ({ key: alias + "_*", text: this._text("allOf", [alias]) })),
+        ...known.map((name) => ({ key: name, text: name }))
+      ];
+      for (const name of rule.tools) if (!choice.some(({ key }) => key === name)) choice.push({ key: name, text: name }); // a system that is gone
+      this._rule ??= new JSONModel();
+      this._rule.setSizeLimit(10000);
+      this._rule.setData({ ...rule, people: rule.people.join("\n"), tools: [...rule.tools], choice });
+      this._ruleDialog ??= this.loadFragment({ name: "aib.edge.view.Rule" }).then((dialog) => dialog.setModel(this._rule, "rule"));
+      (await this._ruleDialog).open();
+    },
+
     onEntry: async function (event) {
       const context = event.getSource().getBindingContext();
       this._dialog ??= this.loadFragment({ name: "aib.edge.view.Entry" });
@@ -97,7 +148,7 @@ sap.ui.define([
 
     _change: function (tools, blocked) {
       this._run(async () => {
-        await this._get("block", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tools, blocked }) });
+        await this._post("block", { tools, blocked });
         MessageToast.show(this._text(blocked ? "blockDone" : "unblockDone"));
         this.onLoadTools();
       });
@@ -111,9 +162,10 @@ sap.ui.define([
       const text = (...fields) => search ? [contains(search, fields)] : [];
       const status = this._view("status");
       this._apply("toolTable", "toolCount", [...text("name", "description"), ...equals("kind", this._view("kind")), ...equals("blocked", status && status === "blocked")]);
+      this._apply("ruleTable", "ruleCount", search ? [new Filter({ path: "", test: ({ name, people, tools }) => [name, ...people, ...tools].some((value) => value.toLowerCase().includes(search.toLowerCase())) })] : []);
       this._apply("accessTable", "accessCount", text("alias", "description", "name", "system", "address"));
       this._apply("logTable", "logCount", [...text("person", "tool", "method", "reason", "client"), ...equals("outcome", this._view("outcome"))]);
-      const active = { tools: ["status", "kind"], access: [], log: ["period", "outcome"] }[this._view("tab")];
+      const active = { tools: ["status", "kind"], access: [], rules: [], log: ["period", "outcome"] }[this._view("tab")];
       this._set("filterText", [search, ...active.map((id) => this.byId(id).getSelectedItem()).filter((item) => item?.getKey()).map((item) => item.getText())].filter(Boolean).join(", "));
     },
 
@@ -131,6 +183,10 @@ sap.ui.define([
       }
       if (!response.ok) throw new Error("HTTP " + response.status);
       return response.json();
+    },
+
+    _post: function (path, wish) {
+      return this._get(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(wish) });
     },
 
     _run: function (action) {

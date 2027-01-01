@@ -44,3 +44,19 @@ export async function setup(t: TestContext, change: Partial<Config> = {}) {
     readFileSync(join(config.dataDir, "log", name), "utf8").trim().split("\n").map((line) => JSON.parse(line)));
   return { ...all, get, form, query, open, toProvider, fromProvider, code, redeem, renew, signIn, call, log };
 }
+
+/** With the web interface, Anna may use it */
+export async function startUi(t: TestContext, change: Partial<Config> = {}) {
+  const all = await setup(t, { admins: ["anna@example.com"], ...change });
+  const { get, fromProvider, url, config } = all;
+  const signInUi = async () => {
+    const begin = await get("/ui/");
+    const cookie = begin.headers.get("set-cookie")!.split(";")[0]!;
+    const back = await fromProvider(begin.headers.get("location")!);
+    const done = await get(back.pathname + back.search, { cookie });
+    return { location: done.headers.get("location"), cookie: done.headers.get("set-cookie")?.split(";")[0] ?? "" };
+  };
+  const wish = (cookie: string, path: string, body: object, headers: Record<string, string> = {}) => fetch(`${url}/ui/api/${path}`, {
+    method: "POST", headers: { cookie, origin: config.url, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  return { ...all, signInUi, wish };
+}

@@ -94,6 +94,35 @@
                   </Table>
                 </VBox>
               </IconTabFilter>
+              <IconTabFilter key="rules" text="{i18n>rules}">
+                <VBox>
+                  <MessageStrip text="{i18n>rulesHint}" showIcon="true" class="sapUiTinyMarginBottom"/>
+                  <Table id="ruleTable" items="{/rules}" mode="SingleSelectLeft" growing="true" growingThreshold="50" sticky="HeaderToolbar,ColumnHeaders" noDataText="{i18n>rulesNone}" autoPopinMode="true" contextualWidth="Auto"
+                    selectionChange=".onSelectRule">
+                    <headerToolbar>
+                      <OverflowToolbar>
+                        <Title text="{parts: ['i18n>rulesTitle', 'view>/ruleCount'], formatter: 'format.text'}" level="H2"/>
+                        <ToolbarSpacer/>
+                        <Button text="{i18n>create}" type="Transparent" press=".onCreateRule"/>
+                        <Button text="{i18n>delete}" type="Transparent" enabled="{view>/canDelete}" press=".onDeleteRule"/>
+                        <Button icon="sap-icon://refresh" tooltip="{i18n>refresh}" type="Transparent" press=".onLoadRules"/>
+                      </OverflowToolbar>
+                    </headerToolbar>
+                    <columns>
+                      <Column importance="High" width="16rem"><Text text="{i18n>rule}"/></Column>
+                      <Column importance="High"><Text text="{i18n>people}"/></Column>
+                      <Column importance="Medium"><Text text="{i18n>allowedTools}"/></Column>
+                    </columns>
+                    <items>
+                      <ColumnListItem type="Navigation" press=".onEditRule">
+                        <ObjectIdentifier title="{name}"/>
+                        <Text text="{path: 'people', formatter: 'format.list'}"/>
+                        <Text text="{parts: ['tools', 'i18n>noTools'], formatter: 'format.list'}"/>
+                      </ColumnListItem>
+                    </items>
+                  </Table>
+                </VBox>
+              </IconTabFilter>
               <IconTabFilter key="access" text="{i18n>access}">
                 <Table id="accessTable" items="{/access}" noDataText="{i18n>noData}" autoPopinMode="true" hiddenInPopin="Low" contextualWidth="Auto">
                   <headerToolbar><OverflowToolbar><Title text="{parts: ['i18n>accessTitle', 'view>/accessCount'], formatter: 'format.text'}" level="H2"/></OverflowToolbar></headerToolbar>

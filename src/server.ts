@@ -12,6 +12,7 @@ import { EdgeLog, type LogEntry } from "./log.ts";
 import { AuthorizationServer, OAuthError } from "./oauth.ts";
 import { IdentityProvider, SignInExpired } from "./oidc.ts";
 import { consentPage, errorPage, signedOutPage } from "./pages.ts";
+import { Rules } from "./rules.ts";
 import { SapSystem } from "./sap.ts";
 import { randomToken } from "./store.ts";
 import { UserInterface } from "./ui.ts";
@@ -27,7 +28,8 @@ export function createEdge(config: Config): Server {
   const limiter = new Limiter(config.callsPerMinute);
   const log = new EdgeLog(config.dataDir, config.logDays);
   const blocks = new Blocks(config.dataDir);
-  const ui = config.admins.length ? new UserInterface({ config, oauth, bridge, log, blocks }) : undefined;
+  const rules = new Rules(config.dataDir);
+  const ui = config.admins.length ? new UserInterface({ config, oauth, bridge, log, blocks, rules }) : undefined;
   const stopFile = join(config.dataDir, "STOP");
   const secure = config.url.startsWith("https:");
   const cookieName = secure ? "__Host-edge-sign-in" : "edge-sign-in";
@@ -176,9 +178,15 @@ export function createEdge(config: Config): Server {
     const nameHeader = request.headers["mcp-name"];
     if (call.tool !== undefined && nameHeader !== undefined && nameHeader !== call.tool)
       return rpcError(response, 400, call.id, -32020, "Header mismatch: Mcp-Name does not match the body");
-    if (call.method === "tools/call" && (!isToolName(call.tool) || blocks.get(call.tool))) {
-      write({ outcome: "refused", reason: isToolName(call.tool) ? "blocked" : "no valid tool name", status: 200 });
-      return rpcError(response, 200, call.id, -32602, isToolName(call.tool) ? `The tool ${call.tool} is blocked at the edge` : "Invalid tool name");
+    const refusal = (tool: unknown): string | undefined => {
+      if (!isToolName(tool)) return "no valid tool name";
+      if (blocks.get(tool)) return "blocked";
+      return rules.allows(person(session.identity), tool) ? undefined : "not in the rules of the person";
+    };
+    const refused = call.method === "tools/call" ? refusal(call.tool) : undefined;
+    if (refused) {
+      write({ outcome: "refused", reason: refused, status: 200 });
+      return rpcError(response, 200, call.id, -32602, `The edge does not allow this tool: ${refused}`);
     }
 
     let idToken: string;
@@ -196,7 +204,7 @@ export function createEdge(config: Config): Server {
 
     const { status, body: content, outcome, reason } = call.method === "tools/call"
       ? await bridge.call(request.headers, call.message, idToken)
-      : await bridge.all(request.headers, call.message, idToken, (tool) => !blocks.get(tool));
+      : await bridge.all(request.headers, call.message, idToken, (tool) => !refusal(tool));
     write({ outcome, status, ...(reason === undefined ? {} : { reason }) });
     response.statusCode = status;
     if (content !== undefined) response.setHeader("Content-Type", "application/json; charset=utf-8");

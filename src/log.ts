@@ -2,7 +2,7 @@ import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readdirSy
 import { join } from "node:path";
 
 export type LogEntry = {
-  event: "call" | "sign-in" | "block" | "unblock";
+  event: "call" | "sign-in" | "block" | "unblock" | "rule-saved" | "rule-deleted";
   outcome: "ok" | "refused" | "error";
   reason?: string;
   person?: string;
@@ -10,6 +10,7 @@ export type LogEntry = {
   method?: string;
   tool?: string;
   arguments?: unknown;
+  rule?: { name: string; people: string[]; tools: string[] };
   status?: number;
   ms?: number;
 };
