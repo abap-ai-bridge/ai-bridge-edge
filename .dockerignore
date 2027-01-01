@@ -6,3 +6,4 @@ data
 .git
 test
 *.pem
+systems.json

@@ -3,12 +3,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Blocks, isToolName } from "./blocks.ts";
+import type { Bridge } from "./bridge.ts";
 import type { Config } from "./config.ts";
-import { json, person, readBody, readText } from "./http.ts";
+import { json, person, readBody } from "./http.ts";
 import { isObject } from "./json.ts";
 import type { EdgeLog } from "./log.ts";
 import type { AuthorizationServer, Session } from "./oauth.ts";
-import type { SapSystem } from "./sap.ts";
 
 const folder = fileURLToPath(new URL("../ui/dist/", import.meta.url));
 const types: Record<string, string> = {
@@ -17,7 +17,7 @@ const types: Record<string, string> = {
 };
 const maxLogEntries = 2_000;
 
-type Parts = { config: Config; oauth: AuthorizationServer; sap: SapSystem; log: EdgeLog; blocks: Blocks };
+type Parts = { config: Config; oauth: AuthorizationServer; bridge: Bridge; log: EdgeLog; blocks: Blocks };
 
 /** Files and data of the web interface. Only for people in EDGE_ADMINS, the caller has checked that for the data. */
 export class UserInterface {
@@ -56,10 +56,10 @@ export class UserInterface {
       case "GET /ui/api/tools":
         return json(response, 200, await this.#tools(session));
       case "GET /ui/api/access":
-        return json(response, 200, [{
-          name: config.sapUrl.pathname.split("/").filter(Boolean).at(-1) ?? "", system: config.sapUrl.host, client: config.sapUrl.searchParams.get("sap-client") ?? "",
+        return json(response, 200, config.systems.map(({ alias, description, url: system }) => ({
+          name: system.pathname.split("/").filter(Boolean).at(-1) ?? "", alias, description, system: system.host, client: system.searchParams.get("sap-client") ?? "",
           address: `${config.url}/mcp`, log: config.log, callsPerMinute: config.callsPerMinute, people: config.people.length,
-        }]);
+        })));
       case "GET /ui/api/log": {
         const days = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("days"))) || 1, 1), 31);
         const entries = log.read(days);
@@ -95,15 +95,12 @@ export class UserInterface {
 
   /** The tools that SAP offers to this person, and everything that is blocked */
   async #tools(session: Session): Promise<object> {
-    const { blocks } = this.#parts;
-    let listed: Record<string, unknown>[] = [];
-    let problem: string | undefined;
-    try {
-      listed = await this.#fromSap(session);
-    } catch (error) {
-      problem = (error as Error).message;
-    }
-    const tools = listed.map((tool) => {
+    const { blocks, oauth, bridge } = this.#parts;
+    const { tools: fromSap, problems } = await oauth.idToken(session).then((idToken) => bridge.listTools(idToken), (error: unknown) => {
+      console.error("Renewal failed:", (error as Error).message);
+      return { tools: [], problems: ["Identity provider"] };
+    });
+    const tools = fromSap.map((tool) => {
       const hints = isObject(tool.annotations) ? tool.annotations : {};
       const kind = hints.readOnlyHint === true ? "read" : hints.destructiveHint === false ? "write" : "destructive";
       return { name: String(tool.name), description: String(tool.description ?? ""), kind, listed: true };
@@ -115,31 +112,7 @@ export class UserInterface {
         const block = blocks.get(tool.name);
         return { ...tool, blocked: block !== undefined, blockedBy: block?.by ?? "", blockedAt: block?.at ?? "" };
       }),
-      ...(problem === undefined ? {} : { problem }),
+      ...(problems.length ? { problem: problems.join(", ") } : {}),
     };
-  }
-
-  async #fromSap(session: Session): Promise<Record<string, unknown>[]> {
-    const { oauth, sap } = this.#parts;
-    const version = "2026-07-28";
-    const message = {
-      jsonrpc: "2.0", id: 1, method: "tools/list", params: {
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientInfo": { name: "ai-bridge-edge-ui", version: "0.1" },
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      },
-    };
-    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": version, "mcp-method": message.method };
-    const answer = await sap.send(headers, Buffer.from(JSON.stringify(message)), await oauth.idToken(session)).catch((error: unknown) => {
-      console.error("List of tools failed:", (error as Error).message);
-      throw new Error("not reachable");
-    });
-    const content = await readText(answer, 10_000_000);
-    if (answer.statusCode !== 200) throw new Error(`HTTP ${answer.statusCode}`);
-    const body: unknown = JSON.parse(content);
-    const tools = isObject(body) && isObject(body.result) ? body.result.tools : undefined;
-    if (!Array.isArray(tools)) throw new Error("no MCP answer");
-    return tools.filter(isObject);
   }
 }

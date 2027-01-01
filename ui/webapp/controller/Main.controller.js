@@ -111,7 +111,7 @@ sap.ui.define([
       const text = (...fields) => search ? [contains(search, fields)] : [];
       const status = this._view("status");
       this._apply("toolTable", "toolCount", [...text("name", "description"), ...equals("kind", this._view("kind")), ...equals("blocked", status && status === "blocked")]);
-      this._apply("accessTable", "accessCount", text("name", "system", "address"));
+      this._apply("accessTable", "accessCount", text("alias", "description", "name", "system", "address"));
       this._apply("logTable", "logCount", [...text("person", "tool", "method", "reason", "client"), ...equals("outcome", this._view("outcome"))]);
       const active = { tools: ["status", "kind"], access: [], log: ["period", "outcome"] }[this._view("tab")];
       this._set("filterText", [search, ...active.map((id) => this.byId(id).getSelectedItem()).filter((item) => item?.getKey()).map((item) => item.getText())].filter(Boolean).join(", "));

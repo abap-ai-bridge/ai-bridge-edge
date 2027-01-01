@@ -5,3 +5,4 @@ node_modules/
 !.env.example
 *.pem
 /ui/dist/
+/systems.json

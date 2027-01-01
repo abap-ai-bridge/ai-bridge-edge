@@ -20,3 +20,17 @@ export function hasDuplicateNames(json: string): boolean {
   }
   return false;
 }
+
+type Source = { source?: string };
+const rawJson = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON;
+
+/** Like JSON.parse, but numbers keep all their digits when the value becomes text again. undefined: no valid JSON */
+export function parseExact(text: string): unknown {
+  const reviver = (_name: string, value: unknown, context?: Source): unknown =>
+    typeof value === "number" && context?.source !== undefined ? rawJson(context.source) : value;
+  try {
+    return JSON.parse(text, reviver as (name: string, value: unknown) => unknown);
+  } catch {
+    return undefined;
+  }
+}
