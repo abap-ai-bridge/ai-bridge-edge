@@ -69,8 +69,8 @@ One edge can connect several systems or access points. Clients see one MCP serve
 - **Alias:** the system ID or any other name of up to 16 letters, digits and hyphens. It stands in front of every tool name. Two systems can offer the same toolset: `EWM_post_goods_receipt` and `ERP_post_goods_receipt` are different tools.
 - **Description:** stands in front of every tool description, so that the model knows which system it is about. Write what the system is for, not only its name.
 - Everyone signs in once. Every system needs the same client ID in `SOIDC` and the mapping of the person.
-- **Connect only systems that need the same protection.** All of them get the same ID token for an hour. Whoever controls one of them could use it to log on to the others as that person, without the edge and its rules. Run a separate edge with its own client ID for production, and give each group of systems only its own client ID in `SOIDC`.
-- Blocks, permissions and OData switches belong to the alias. If you only change the alias of a system they move along. If an alias stands for another address later, the edge does not start until you have checked them.
+- **Connect only systems that need the same protection.** All of them get the same ID token for an hour, and so do the addresses of OData services. Whoever controls one of them could use it to log on to the others as that person, without the edge and its rules. Run a separate edge with its own client ID for production, and give each group of systems only its own client ID in `SOIDC`.
+- Blocks, permissions and OData switches belong to the alias. If you only change the alias of a system they move along, also when it was missing for a while. If an alias stands for another address later, the edge does not start until you have checked them.
 - If a system does not answer within 10 seconds, its tools are missing from the list. The others keep working.
 
 Whoever can change this file decides where the sign-in of every person is sent. Protect it like a password. A change needs a restart.
@@ -169,7 +169,7 @@ For tools of the ABAP AI Bridge SAP can set the level per toolset or access poin
 | `EDGE_HOST` | address to listen on, initially only `127.0.0.1` |
 | `EDGE_DATA` | data folder, initially `data` |
 | `SAP_TIMEOUT_SECONDS` | initially 60 |
-| `EDGE_BEHIND_PROXY` | `yes` behind exactly one reverse proxy that adds `X-Forwarded-For`. Without the proxy anybody could write this header |
+| `EDGE_BEHIND_PROXY` | `yes` behind exactly one reverse proxy that adds `X-Forwarded-For`. Without the proxy anybody could write this header. If it is missing behind a proxy, all people share one limit |
 
 ### More MCP clients
 

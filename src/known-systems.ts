@@ -27,6 +27,13 @@ export function checkSystems(dataDir: string, systems: SystemConfig[], { blocks,
     throw new Error(`${what}. Blocks, permissions and OData switches belong to the name, not to the address. Check blocked-tools.json, rules.json and odata.json in ${dataDir}, then delete ${file} and start again.`);
   };
 
+  // Without the list of known systems a new alias cannot be told from an old one
+  if (!before.size && systems.every(({ alias }) => alias)) {
+    const names = [...blocks.names(), ...rules.list().flatMap(({ tools }) => tools)];
+    const lost = names.find((name) => !systems.some(({ alias }) => name.startsWith(`${alias}_`)));
+    if (lost) throw new Error(`${lost} in blocked-tools.json or rules.json in ${dataDir} belongs to none of the systems. Put the alias of its system in front, such as ${systems[0]!.alias}_${lost}, or remove it, then start again.`);
+  }
+
   const renamed: [string, string][] = [];
   if (isUsed) {
     const fresh = [...now].filter(([alias]) => !before.has(alias));
@@ -37,10 +44,10 @@ export function checkSystems(dataDir: string, systems: SystemConfig[], { blocks,
         if (current.url !== old.url && old.url) stop(`${label} has another address than before`);
         for (const [name, target] of Object.entries(old.services))
           if (current.services[name] !== undefined && current.services[name] !== target) stop(`The OData service ${name} of ${alias || "the system"} has another address than before`);
-      } else if (!old.removed && fresh.length) {
+      } else if (fresh.length) {
         const same = fresh.find(([, entry]) => (old.url ? entry.url === old.url : Object.values(old.services).some((target) => Object.values(entry.services).includes(target))));
-        if (!same?.[0]) stop(`${label} is gone, and there is a new one`);
-        renamed.push([alias, same![0]]);
+        if (same?.[0]) renamed.push([alias, same[0]]);
+        else if (same || !old.removed) stop(`${label} is gone, and there is a new one`);
       }
     }
   }

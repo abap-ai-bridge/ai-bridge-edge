@@ -8,7 +8,7 @@ import { isLoopback, type Config } from "./config.ts";
 import { json, person, readBody, TooLarge } from "./http.ts";
 import { hasDuplicateNames, isObject, parseExact } from "./json.ts";
 import { checkSystems } from "./known-systems.ts";
-import { Limiter, News } from "./limiter.ts";
+import { Limiter, networkOf, News } from "./limiter.ts";
 import { EdgeLog, type LogEntry } from "./log.ts";
 import { AuthorizationServer, OAuthError } from "./oauth.ts";
 import { ODataServices } from "./odata.ts";
@@ -37,6 +37,7 @@ export function createEdge(config: Config): Server {
   const limiter = new Limiter(config.callsPerMinute);
   const openLimiter = new Limiter(openPerMinute);
   const news = new News();
+  let proxySeen = false;
   const log = new EdgeLog(config.dataDir, config.logDays);
   const blocks = new Blocks(config.dataDir);
   const rules = new Rules(config.dataDir);
@@ -55,6 +56,10 @@ export function createEdge(config: Config): Server {
     if (secure) response.setHeader("Strict-Transport-Security", "max-age=31536000");
     if (!URL.canParse(request.url ?? "/", config.url)) return json(response, 400, { error: "invalid_request" });
     const url = new URL(request.url ?? "/", config.url);
+    if (!config.behindProxy && !proxySeen && request.headers["x-forwarded-for"] !== undefined) {
+      proxySeen = true;
+      console.warn("A request came with X-Forwarded-For. If there is a reverse proxy in front, set EDGE_BEHIND_PROXY=yes, otherwise all people share one limit.");
+    }
     const route = `${request.method} ${url.pathname}`;
     const stopped = existsSync(stopFile);
 
@@ -277,11 +282,11 @@ export function createEdge(config: Config): Server {
   return config.tls ? createHttpsServer(config.tls, listener) : createHttpServer(listener);
 }
 
-/** Who sends requests without a sign-in. A network gets one IPv6 range, so the last part of the address does not count. */
+/** Who sends requests without a sign-in */
 function source(request: IncomingMessage, behindProxy: boolean): string {
-  const forwarded = behindProxy ? String(request.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() : "";
-  const address = forwarded || request.socket.remoteAddress || "";
-  return address.includes(":") && !address.startsWith("::ffff:") ? address.split(":").slice(0, 4).join(":") : address;
+  const own = request.socket.remoteAddress ?? "";
+  const forwarded = behindProxy ? String(request.headers["x-forwarded-for"] ?? "").split(",").at(-1)! : "";
+  return networkOf(forwarded) ?? networkOf(own) ?? own;
 }
 
 const maxLoggedArguments = 10_000;
