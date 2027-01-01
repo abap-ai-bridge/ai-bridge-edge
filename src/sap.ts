@@ -1,7 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { Agent, request as httpsRequest } from "node:https";
-import { checkServerIdentity } from "node:tls";
+import { checkServerIdentity, DEFAULT_CIPHERS } from "node:tls";
 import type { SystemConfig } from "./config.ts";
 
 // Everything else stays in the edge, above all cookies and the token of the client
@@ -16,12 +16,13 @@ export class SapSystem {
   readonly #timeoutMs: number;
   readonly #agent: Agent;
 
-  constructor({ alias, description, url, cert }: SystemConfig, timeoutMs: number) {
+  constructor({ alias, description, url, cert, allowWeakKey = false }: SystemConfig, timeoutMs: number) {
     this.alias = alias;
     this.description = description;
     this.url = url;
     this.#timeoutMs = timeoutMs;
-    this.#agent = new Agent({ keepAlive: true, ...trust(cert) });
+    this.#agent = new Agent({ keepAlive: true, ...trust(cert, allowWeakKey) });
+    if (allowWeakKey) console.warn(`${alias || "SAP"}: the certificate may have a weak key. Use this only for test systems and give them a new certificate.`);
   }
 
   get label(): string {
@@ -52,14 +53,18 @@ export class SapSystem {
 /**
  * A given certificate replaces the public ones. If it is the one of the system itself, its host name does not
  * have to match: test systems are often called by another name than their certificate has.
+ * With a weak key only this one certificate counts, never one that it has issued.
  */
-function trust(pem: string | undefined): object {
+function trust(pem: string | undefined, allowWeakKey: boolean): object {
   if (!pem) return {};
   const pinned = new X509Certificate(pem).fingerprint256;
   return {
     ca: pem,
     allowPartialTrustChain: true,
-    checkServerIdentity: (host: string, cert: Parameters<typeof checkServerIdentity>[1]) =>
-      cert.fingerprint256 === pinned ? undefined : checkServerIdentity(host, cert),
+    ...(allowWeakKey ? { ciphers: `${DEFAULT_CIPHERS}:@SECLEVEL=1` } : {}),
+    checkServerIdentity: (host: string, cert: Parameters<typeof checkServerIdentity>[1]) => {
+      if (cert.fingerprint256 === pinned) return undefined;
+      return allowWeakKey ? new Error("The system has another certificate than the one in the settings") : checkServerIdentity(host, cert);
+    },
   };
 }

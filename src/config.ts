@@ -18,6 +18,8 @@ export type SystemConfig = {
   services: ServiceConfig[];
   /** Certificate of the SAP system or of its issuer, for systems with a private certificate */
   cert?: string;
+  /** Accept this certificate although its key is too short for today's rules */
+  allowWeakKey?: boolean;
 };
 
 export type Config = {
@@ -80,6 +82,12 @@ export function readConfig(env: Env): Config {
 
   const addresses = (name: string): string[] => (env[name] ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
 
+  const yesNo = (name: string): boolean => {
+    const value = env[name]?.trim() || "no";
+    if (value !== "yes" && value !== "no") throw new Error(`${name} must be yes or no`);
+    return value === "yes";
+  };
+
   const own = address("EDGE_URL", required("EDGE_URL"));
   if (own.pathname !== "/" || own.search || own.hash) throw new Error("EDGE_URL must be an address without a path");
   const issuer = env.OIDC_ISSUER?.trim() || "https://accounts.google.com";
@@ -95,18 +103,20 @@ export function readConfig(env: Env): Config {
   const list = file("EDGE_SYSTEMS_FILE");
   if (list && env.SAP_URL?.trim()) throw new Error("Use either SAP_URL or EDGE_SYSTEMS_FILE");
   const systems = (list ? readList(list, "EDGE_SYSTEMS_FILE") : [{
-    alias: env.SAP_ALIAS?.trim(), description: env.SAP_DESCRIPTION?.trim(), url: required("SAP_URL"), certFile: env.SAP_CERT_FILE?.trim(), odata: undefined,
+    alias: env.SAP_ALIAS?.trim(), description: env.SAP_DESCRIPTION?.trim(), url: required("SAP_URL"), certFile: env.SAP_CERT_FILE?.trim(), allowWeakKey: yesNo("SAP_ALLOW_WEAK_KEY"), odata: undefined,
   }]).map((entry, index, { length }): SystemConfig => {
     const where = list ? `EDGE_SYSTEMS_FILE, system ${index + 1}` : "SAP_URL";
-    const { alias, description, url, certFile } = entry;
+    const { alias, description, url, certFile, allowWeakKey = false } = entry;
     for (const value of [alias, description, url, certFile]) if (value !== undefined && typeof value !== "string") throw new Error(`${where}: only texts are allowed`);
+    if (typeof allowWeakKey !== "boolean") throw new Error(`${where}: allowWeakKey must be true or false`);
+    if (allowWeakKey && !certFile) throw new Error(`${where}: a weak key is only allowed together with the certificate of the system`);
     if (alias && !/^[A-Za-z][A-Za-z0-9-]{0,15}$/.test(alias as string)) throw new Error(`${where}: an alias has up to 16 letters, digits or hyphens and starts with a letter`);
     if (!alias && length > 1) throw new Error(`${where}: with several systems everyone needs an alias`);
     const services = readServices(entry.odata, where, address);
     if (!url && !services.length) throw new Error(`${where}: url or odata is missing`);
     return {
       alias: (alias as string) || "", description: (description as string) || "", services, ...(url ? { url: address(where, url as string) } : {}),
-      ...(certFile ? { cert: readFileSync(certFile as string, "utf8") } : {}),
+      ...(certFile ? { cert: readFileSync(certFile as string, "utf8") } : {}), ...(allowWeakKey ? { allowWeakKey } : {}),
     };
   });
   if (!systems.length) throw new Error("EDGE_SYSTEMS_FILE is empty");
@@ -115,8 +125,6 @@ export function readConfig(env: Env): Config {
   const people = addresses("EDGE_PEOPLE");
   // At an address for others everybody with an account at the provider could sign in
   if (!people.length && !isLoopback(own)) throw new Error("EDGE_PEOPLE is missing: who may sign in? * stands for everyone whom SAP accepts");
-  const proxy = env.EDGE_BEHIND_PROXY?.trim() || "no";
-  if (proxy !== "yes" && proxy !== "no") throw new Error("EDGE_BEHIND_PROXY must be yes or no");
 
   const secret = file("OIDC_CLIENT_SECRET_FILE")?.toString("utf8").trim();
   return {
@@ -129,7 +137,7 @@ export function readConfig(env: Env): Config {
     clientSecret: secret || required("OIDC_CLIENT_SECRET"),
     systems,
     sapTimeoutMs: number("SAP_TIMEOUT_SECONDS", 60, 600) * 1000,
-    behindProxy: proxy === "yes",
+    behindProxy: yesNo("EDGE_BEHIND_PROXY"),
     people: people.includes("*") ? [] : people,
     admins: addresses("EDGE_ADMINS"),
     clients: [claudeCode, ...readClients(file("EDGE_CLIENTS_FILE"))],

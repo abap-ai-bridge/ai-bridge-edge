@@ -31,9 +31,9 @@ Tokens are only kept in memory. After a restart everyone signs in again.
 ## Set up
 
 1. In the [Google Cloud Console](https://console.cloud.google.com/auth/clients) create an OAuth client of type **Web application**. Redirect address: `http://localhost:8080/callback`.
-2. In `SOIDC` enter this client ID, with the same settings as in the guide above. The client of the guide has another type and does not work here. Whether one issuer can have two configurations is not tested.
+2. In `SOIDC` enter this client ID, with the same settings as in the guide above. The client of the guide has another type and does not work here. `SOIDC` holds only one configuration per issuer and client. If there is already one for Google, you have to change its client ID, and sign-ins with the old one stop working. Ask the others who use the system first.
 3. Copy `.env.example` to `.env` and fill it in.
-4. Only for a system with a private certificate: export its certificate from the browser as a PEM file (Base64) and enter the file as `SAP_CERT_FILE`. The edge then accepts exactly this certificate, even if it was made for another host name.
+4. Only for a system with a private certificate: export its certificate from the browser as a PEM file (Base64) and enter the file as `SAP_CERT_FILE`. The edge then accepts exactly this certificate, even if it was made for another host name. If the console says `EE certificate key too weak`, see [Weak certificates](#weak-certificates).
 5. Start it:
 
 ```
@@ -171,6 +171,10 @@ For tools of the ABAP AI Bridge SAP can set the level per toolset or access poin
 | `SAP_TIMEOUT_SECONDS` | initially 60 |
 | `EDGE_BEHIND_PROXY` | `yes` behind exactly one reverse proxy that adds `X-Forwarded-For`. Without the proxy anybody could write this header. If it is missing behind a proxy, all people share one limit |
 
+### Weak certificates
+
+Some test systems have a certificate with a key of only 1024 bits. Node.js refuses it. The better way is a new certificate in `STRUST`. If that is not possible, set `SAP_ALLOW_WEAK_KEY=yes`, or `"allowWeakKey": true` for the system in `systems.json`. It applies only to this system and only together with its certificate, never to the identity provider. Then somebody with great effort could compute the key and read the sign-ins on the way to SAP. Do not use it for production.
+
 ### More MCP clients
 
 Only known clients can start a sign-in, initially Claude Code. The edge does not load descriptions of clients from the internet. Add others in a JSON file:
@@ -197,7 +201,7 @@ claude.ai and the Claude apps call from the cloud of Anthropic. For them the edg
 | --- | --- |
 | "SAP did not accept this sign-in" | The account is not mapped to an SAP user, or client ID or keys are missing in `SOIDC` |
 | "SAP sent no MCP answer" | `SAP_URL` is wrong, or the service is not active |
-| "not reachable" | Network or certificate. The console of the edge shows the reason |
+| "not reachable" | Network or certificate. The console of the edge shows the reason. `EE certificate key too weak`: see [Weak certificates](#weak-certificates) |
 | The browser shows "Unknown client" | See [More MCP clients](#more-mcp-clients) |
 | Google shows `redirect_uri_mismatch` | The redirect address at Google is not exactly `<EDGE_URL>/callback` |
 | "It is not known whether the call was carried out" | SAP took too long or answered with an error page. Check in SAP before you repeat a change |
