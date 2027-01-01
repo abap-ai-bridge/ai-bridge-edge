@@ -50,6 +50,7 @@ export class IdentityProvider {
     if (!identity.refreshToken) throw new SignInExpired("no refresh token");
     const fresh = await this.#tokens({ grant_type: "refresh_token", refresh_token: identity.refreshToken });
     if (fresh.subject !== identity.subject) throw new SignInExpired("another person came back");
+    if (fresh.email && fresh.email !== identity.email) throw new SignInExpired("the address has changed"); // everything that depends on it is checked at the sign-in
     // Some providers leave the address out here. The account is the same, so the address of the sign-in stays.
     return { ...fresh, email: fresh.email || identity.email, refreshToken: fresh.refreshToken ?? identity.refreshToken };
   }
@@ -80,7 +81,7 @@ export class IdentityProvider {
       clockTolerance: 30,
     });
     if (nonce !== undefined && payload.nonce !== nonce) throw new Error("ID token has another nonce");
-    const email = payload.email_verified === true && typeof payload.email === "string" ? payload.email.toLowerCase() : "";
+    const email = payload.email_verified === true && typeof payload.email === "string" && payload.email.includes("@") ? payload.email.toLowerCase() : "";
     return { subject: payload.sub!, email, idToken, expires: payload.exp! * 1000 };
   }
 

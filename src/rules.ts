@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { isToolName } from "./blocks.ts";
 import { readJson, writeJson } from "./files.ts";
 import { isObject } from "./json.ts";
+import type { Names } from "./people.ts";
 
 /** These people may only use these tools. `EWM_*` stands for all tools of the system EWM. */
 export type Rule = { id: string; name: string; people: string[]; tools: string[] };
@@ -57,19 +58,38 @@ export class Rules {
     return rule;
   }
 
+  has(id: string): boolean {
+    return this.#rules.some((rule) => rule.id === id);
+  }
+
+  /** The system has another alias now, "" stands for none */
+  rename(from: string, to: string): void {
+    const move = (tool: string): string[] => {
+      if (!from) return tool.endsWith("_*") ? [] : [`${to}_${tool}`];
+      return [tool.startsWith(`${from}_`) ? `${to}_${tool.slice(from.length + 1)}` : tool];
+    };
+    this.#write(this.#rules.map((rule) => ({ ...rule, tools: rule.tools.flatMap(move) })));
+  }
+
   /**
-   * hasEmail false: the provider did not confirm an address. Rules name addresses, so nobody knows whether one of
-   * them is meant for this person. Then only a rule that names the ID of the account helps.
+   * A rule for an earlier address of the account still restricts. Without any confirmed address nobody knows whether
+   * a rule is meant for this person, then only a rule that names the ID of the account helps.
    */
-  allows(person: string, tool: string, hasEmail = true): boolean {
-    const own = this.#rules.filter(({ people }) => people.includes(person.toLowerCase()));
-    if (!own.length) return hasEmail || !this.#rules.length;
-    return own.some(({ tools }) => tools.includes(tool) || tools.includes(`${tool.slice(0, tool.indexOf("_"))}_*`));
+  allows({ ever, hasAddress }: Names, tool: string): boolean {
+    const own = this.#of(ever);
+    if (!own.length) return hasAddress || !this.#rules.length;
+    const end = tool.indexOf("_");
+    return own.some(({ tools }) => tools.includes(tool) || (end > 0 && tools.includes(`${tool.slice(0, end)}_*`)));
   }
 
   /** For tools that are not free without a rule. They must be named, a star is not enough. */
-  grants(person: string, tool: string): boolean {
-    return this.#rules.some(({ people, tools }) => people.includes(person.toLowerCase()) && tools.includes(tool));
+  grants({ now }: Names, tool: string): boolean {
+    return this.#of(now).some(({ tools }) => tools.includes(tool));
+  }
+
+  #of(names: string[]): Rule[] {
+    const own = names.map((name) => name.toLowerCase());
+    return this.#rules.filter(({ people }) => people.some((person) => own.includes(person)));
   }
 
   #write(rules: Rule[]): void {

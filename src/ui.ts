@@ -10,6 +10,7 @@ import { isObject } from "./json.ts";
 import type { EdgeLog } from "./log.ts";
 import type { ODataServices } from "./odata.ts";
 import type { AuthorizationServer, Session } from "./oauth.ts";
+import type { People } from "./people.ts";
 import { readRule, type Rules } from "./rules.ts";
 
 const folder = fileURLToPath(new URL("../ui/dist/", import.meta.url));
@@ -18,8 +19,10 @@ const types: Record<string, string> = {
   ".xml": "application/xml; charset=utf-8", ".properties": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf",
 };
 const maxLogEntries = 2_000;
+/** No change of the settings without a trace */
+const noLog = (response: ServerResponse): void => json(response, 503, { error: "log_not_writable" });
 
-type Parts = { config: Config; oauth: AuthorizationServer; bridge: Bridge; log: EdgeLog; blocks: Blocks; rules: Rules; odata: ODataServices };
+type Parts = { config: Config; oauth: AuthorizationServer; bridge: Bridge; log: EdgeLog; blocks: Blocks; rules: Rules; odata: ODataServices; people: People };
 
 /** Files and data of the web interface. Only for people in EDGE_ADMINS, the caller has checked that for the data. */
 export class UserInterface {
@@ -65,7 +68,7 @@ export class UserInterface {
         })));
       case "GET /ui/api/log": {
         const days = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("days"))) || 1, 1), 31);
-        const entries = log.read(days);
+        const entries = log.read(days, maxLogEntries + 1);
         return json(response, 200, { entries: entries.slice(0, maxLogEntries), more: entries.length > maxLogEntries });
       }
       case "POST /ui/api/block":
@@ -82,7 +85,7 @@ export class UserInterface {
       case "GET /ui/api/odata":
         return json(response, 200, await this.#parts.odata.overview(await this.#parts.oauth.idToken(session), url.searchParams.has("fresh")));
       case "GET /ui/api/rules":
-        return json(response, 200, this.#parts.rules.list() as object);
+        return json(response, 200, this.#parts.rules.list().map((rule) => ({ ...rule, unknown: rule.people.filter((name) => !this.#parts.people.isKnown(name)) })));
       default:
         return json(response, 404, { error: "not_found" });
     }
@@ -109,8 +112,9 @@ export class UserInterface {
     const { log, blocks } = this.#parts;
     if (typeof wish.blocked !== "boolean" || !Array.isArray(wish.tools) || !wish.tools.every(isToolName)) return json(response, 400, { error: "invalid_request" });
     for (const tool of wish.tools) {
+      // Blocking has to work even without the log
+      if (!log.write({ event: wish.blocked ? "block" : "unblock", outcome: "ok", person: by, tool }) && !wish.blocked) return noLog(response);
       blocks.set(tool, wish.blocked ? by : undefined);
-      log.write({ event: wish.blocked ? "block" : "unblock", outcome: "ok", person: by, tool });
     }
     json(response, 200, {});
   }
@@ -118,23 +122,31 @@ export class UserInterface {
   #switch({ entities, read, write }: Record<string, unknown>, response: ServerResponse, by: string): void {
     const { log, odata } = this.#parts;
     if (typeof read !== "boolean" || typeof write !== "boolean" || !Array.isArray(entities)) return json(response, 400, { error: "invalid_request" });
-    const done = entities.filter((entry) => isObject(entry) && odata.set(String(entry.service), String(entry.entity), { read, write })).map(({ service, entity }) => `${service}/${entity}`);
-    if (done.length) log.write({ event: "odata-switched", outcome: "ok", person: by, entities: done, read, write });
-    json(response, done.length === entities.length ? 200 : 400, {});
+    const valid = entities.filter((entry) => isObject(entry) && odata.knows(String(entry.service), String(entry.entity))) as { service: string; entity: string }[];
+    if (!valid.length || valid.length < entities.length) return json(response, 400, { error: "invalid_request" });
+    const isLogged = log.write({ event: "odata-switched", outcome: "ok", person: by, entities: valid.map(({ service, entity }) => `${service}/${entity}`), read, write });
+    if (!isLogged && (read || write)) return noLog(response);
+    for (const { service, entity } of valid) odata.set(service, entity, { read, write });
+    json(response, 200, {});
   }
 
   #saveRule(wish: Record<string, unknown>, response: ServerResponse, by: string): void {
     const values = readRule(wish);
     if (!values || (wish.id !== undefined && typeof wish.id !== "string")) return json(response, 400, { error: "invalid_request" });
-    const saved = this.#parts.rules.save(values, wish.id);
-    if (!saved) return json(response, 404, { error: "not_found" });
-    this.#parts.log.write({ event: "rule-saved", outcome: "ok", person: by, rule: values });
+    const { rules, log } = this.#parts;
+    if (wish.id !== undefined && !rules.has(wish.id)) return json(response, 404, { error: "not_found" });
+    if (!log.write({ event: "rule-saved", outcome: "ok", person: by, rule: values })) return noLog(response);
+    const saved = rules.save(values, wish.id)!;
     json(response, 200, saved);
   }
 
   #deleteRule(wish: Record<string, unknown>, response: ServerResponse, by: string): void {
-    const gone = typeof wish.id === "string" ? this.#parts.rules.delete(wish.id) : undefined;
-    if (gone) this.#parts.log.write({ event: "rule-deleted", outcome: "ok", person: by, rule: { name: gone.name, people: gone.people, tools: gone.tools } });
+    const { rules, log } = this.#parts;
+    const old = rules.list().find(({ id }) => id === wish.id);
+    if (old) {
+      if (!log.write({ event: "rule-deleted", outcome: "ok", person: by, rule: { name: old.name, people: old.people, tools: old.tools } })) return noLog(response);
+      rules.delete(old.id);
+    }
     json(response, 200, {});
   }
 

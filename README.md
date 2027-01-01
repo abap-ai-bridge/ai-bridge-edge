@@ -69,6 +69,8 @@ One edge can connect several systems or access points. Clients see one MCP serve
 - **Alias:** the system ID or any other name of up to 16 letters, digits and hyphens. It stands in front of every tool name. Two systems can offer the same toolset: `EWM_post_goods_receipt` and `ERP_post_goods_receipt` are different tools.
 - **Description:** stands in front of every tool description, so that the model knows which system it is about. Write what the system is for, not only its name.
 - Everyone signs in once. Every system needs the same client ID in `SOIDC` and the mapping of the person.
+- **Connect only systems that need the same protection.** All of them get the same ID token for an hour. Whoever controls one of them could use it to log on to the others as that person, without the edge and its rules. Run a separate edge with its own client ID for production, and give each group of systems only its own client ID in `SOIDC`.
+- Blocks, permissions and OData switches belong to the alias. If you only change the alias of a system they move along. If an alias stands for another address later, the edge does not start until you have checked them.
 - If a system does not answer within 10 seconds, its tools are missing from the list. The others keep working.
 
 Whoever can change this file decides where the sign-in of every person is sent. Protect it like a password. A change needs a restart.
@@ -127,11 +129,13 @@ A rule has a name, people and the tools that they may use. Rules only take away:
 - People **with a rule** may only use the tools in it, and only if SAP allows them too. Several rules of a person add up.
 - A rule without tools allows nothing. New tools in SAP are not in a rule automatically, except with *All tools of* a system.
 - A blocked tool stays blocked, whatever a rule says.
-- Rules name e-mail addresses that the provider has confirmed. If it confirms none, as some providers other than Google do, the person gets no tools as soon as there is any rule. Then name the ID of the account from the log in the rule.
+- Rules name e-mail addresses that the provider has confirmed. If it confirms none, as some providers other than Google do, the person gets no tools as soon as there is any rule. Then write the ID of the account into the rule as the log shows it, for example `sub:1234567890`.
+- If the address of an account changes, the session ends. Rules for the old address still restrict the person, OData needs a rule for the new one.
+- The interface marks addresses that have never signed in, a typing error would otherwise restrict nobody.
 
 Changes apply at once. Every change is in the log with the complete rule. You choose from the tools that your own SAP user may use, so the person who maintains rules needs a broad role in SAP.
 
-Blocks and rules are in `data/blocked-tools.json` and `data/rules.json`, switched-on entities in `data/odata.json`. Back them up: without the first two nobody is restricted. They only apply at the edge, not to people who call SAP directly.
+Blocks and rules are in `data/blocked-tools.json` and `data/rules.json`, switched-on entities in `data/odata.json`, the addresses of every account in `data/people.json` and the systems in `data/known-systems.json`. Back them up: without them restrictions are lost. They only apply at the edge, not to people who call SAP directly.
 
 ## Operation
 
@@ -144,11 +148,13 @@ docker compose exec edge touch /data/STOP    # Docker
 
 The edge passes on only the MCP methods it needs for tools. Everything else is refused.
 
+On `http://localhost` browsers send cookies to every port. Other programs with a web page on this computer can receive the one of the interface. Sign out when you are done, or use HTTPS with an own name.
+
 To lock out one person, lock the SAP user or remove the mapping. `EDGE_PEOPLE` limits who can sign in, a change needs a restart.
 
 **Log:** `data/log/edge-<day>.jsonl`, one line per call and sign-in with time, person, client, tool, outcome and duration. `EDGE_LOG=full` adds the arguments, which can contain personal data. The log in SAP is separate and stays the one that counts.
 
-A change through an OData service leaves two lines, `started` and the result. If the first cannot be written, the edge refuses the change, because this is the only log for it.
+A change through an OData service leaves two lines, `started` and the result. If the first cannot be written, the edge refuses the change, because this is the only log for it. In the same way nobody gets data through OData or loosens a setting without an entry. Arguments are cut after 10,000 characters, and refused requests of the same kind appear once a minute.
 
 For tools of the ABAP AI Bridge SAP can set the level per toolset or access point, field *Log at the Edge* in the [maintenance app](https://github.com/abap-ai-bridge/ai-bridge-fiori/blob/main/docs/maintenance-app.md#how-much-is-logged). It wins over `EDGE_LOG`: full, short, or none, which leaves only refused, failed and writing calls. The edge gets it with the list of tools and asks again after five minutes at the latest. If it does not know the level, it logs without arguments.
 
@@ -163,6 +169,7 @@ For tools of the ABAP AI Bridge SAP can set the level per toolset or access poin
 | `EDGE_HOST` | address to listen on, initially only `127.0.0.1` |
 | `EDGE_DATA` | data folder, initially `data` |
 | `SAP_TIMEOUT_SECONDS` | initially 60 |
+| `EDGE_BEHIND_PROXY` | `yes` behind exactly one reverse proxy that adds `X-Forwarded-For`. Without the proxy anybody could write this header |
 
 ### More MCP clients
 
@@ -180,8 +187,8 @@ Other computers need an address with HTTPS. Google accepts neither an IP address
 
 claude.ai and the Claude apps call from the cloud of Anthropic. For them the edge must be [reachable from the internet](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). Do this only after the tests above, and:
 
-- Fill `EDGE_PEOPLE`. Without it everybody with a Google account can sign in at the edge. SAP refuses strangers, but each of their calls reaches it.
-- Put a reverse proxy in front that limits requests per address. The edge limits calls per signed-in person, not sign-ins that somebody starts again and again.
+- Fill `EDGE_PEOPLE` with addresses, not with `*`. Otherwise everybody with a Google account can sign in at the edge. SAP refuses strangers, but each of their calls reaches it.
+- Put a reverse proxy in front and set `EDGE_BEHIND_PROXY`. The edge allows 120 requests a minute per address without a sign-in, the proxy should also limit the total.
 - Do not open `/ui/` to the internet, block the path in the proxy.
 
 ## If something fails
@@ -193,6 +200,8 @@ claude.ai and the Claude apps call from the cloud of Anthropic. For them the edg
 | "not reachable" | Network or certificate. The console of the edge shows the reason |
 | The browser shows "Unknown client" | See [More MCP clients](#more-mcp-clients) |
 | Google shows `redirect_uri_mismatch` | The redirect address at Google is not exactly `<EDGE_URL>/callback` |
+| "It is not known whether the call was carried out" | SAP took too long or answered with an error page. Check in SAP before you repeat a change |
+| The edge does not start, "another address than before" | See [Several SAP systems](#several-sap-systems) |
 | A new sign-in is needed after some days | `EDGE_SESSION_HOURS`, or Google ended the sign-in because the app is still in testing there |
 
 ## Development

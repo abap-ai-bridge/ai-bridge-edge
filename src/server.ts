@@ -7,10 +7,12 @@ import { Bridge, errorBody, type Answer } from "./bridge.ts";
 import { isLoopback, type Config } from "./config.ts";
 import { json, person, readBody, TooLarge } from "./http.ts";
 import { hasDuplicateNames, isObject, parseExact } from "./json.ts";
-import { Limiter } from "./limiter.ts";
+import { checkSystems } from "./known-systems.ts";
+import { Limiter, News } from "./limiter.ts";
 import { EdgeLog, type LogEntry } from "./log.ts";
 import { AuthorizationServer, OAuthError } from "./oauth.ts";
 import { ODataServices } from "./odata.ts";
+import { People } from "./people.ts";
 import { IdentityProvider, SignInExpired } from "./oidc.ts";
 import { consentPage, errorPage, signedOutPage } from "./pages.ts";
 import { Rules } from "./rules.ts";
@@ -22,19 +24,24 @@ const maxMcpBody = 262_144; // the same as in SAP
 // Anything else would reach SAP without a check of the rules, also what a later version of SAP may know
 const methods = ["initialize", "server/discover", "ping", "tools/list", "tools/call"];
 const maxFormBody = 16_384;
+const openPerMinute = 120; // requests without a sign-in, per address
 
 type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown };
 
 export function createEdge(config: Config): Server {
-  const oauth = new AuthorizationServer(config, new IdentityProvider(config));
+  const people = new People(config.dataDir);
+  const oauth = new AuthorizationServer(config, new IdentityProvider(config), people);
   const systems = config.systems.map((system) => ({ system: new SapSystem(system, config.sapTimeoutMs), services: system.services }));
   const bridge = new Bridge(systems.map(({ system }) => system));
   const odata = new ODataServices(systems, config.dataDir);
   const limiter = new Limiter(config.callsPerMinute);
+  const openLimiter = new Limiter(openPerMinute);
+  const news = new News();
   const log = new EdgeLog(config.dataDir, config.logDays);
   const blocks = new Blocks(config.dataDir);
   const rules = new Rules(config.dataDir);
-  const ui = config.admins.length ? new UserInterface({ config, oauth, bridge, log, blocks, rules, odata }) : undefined;
+  checkSystems(config.dataDir, config.systems, { blocks, rules, odata });
+  const ui = config.admins.length ? new UserInterface({ config, oauth, bridge, log, blocks, rules, odata, people }) : undefined;
   const stopFile = join(config.dataDir, "STOP");
   const secure = config.url.startsWith("https:");
   const cookieName = secure ? "__Host-edge-sign-in" : "edge-sign-in";
@@ -45,16 +52,25 @@ export function createEdge(config: Config): Server {
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("X-Content-Type-Options", "nosniff");
+    if (secure) response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    if (!URL.canParse(request.url ?? "/", config.url)) return json(response, 400, { error: "invalid_request" });
     const url = new URL(request.url ?? "/", config.url);
     const route = `${request.method} ${url.pathname}`;
     const stopped = existsSync(stopFile);
 
     if (route === "GET /health") return json(response, stopped ? 503 : 200, { status: stopped ? "stopped" : "ok" });
     if (stopped) {
-      if (url.pathname === "/mcp" && limiter.isNews("")) log.write({ event: "call", outcome: "refused", reason: "stopped" });
+      if (url.pathname === "/mcp" && news.is("stopped")) log.write({ event: "call", outcome: "refused", reason: "stopped" });
       return json(response, 503, { error: "stopped", error_description: "The edge is switched off by its operator" });
     }
     if (url.pathname === "/mcp") return mcp(request, response);
+
+    const isOpen = ["/authorize", "/consent", "/callback", "/token"].includes(url.pathname) || (url.pathname === "/ui/" && !oauth.uiSession(readCookie(request, uiCookieName)));
+    const wait = isOpen ? openLimiter.take(source(request, config.behindProxy)) : 0;
+    if (wait) {
+      response.setHeader("Retry-After", wait);
+      return json(response, 429, { error: "temporarily_unavailable", error_description: `Too many requests, try again in ${wait} seconds` });
+    }
 
     if (ui && (url.pathname === "/ui" || url.pathname.startsWith("/ui/"))) return webInterface(ui, route, url, request, response);
 
@@ -120,17 +136,20 @@ export function createEdge(config: Config): Server {
         const id = form.get("id") ?? "";
         return redirect(response, form.get("answer") === "yes" ? await oauth.confirm(id, browser) : oauth.cancel(id, browser));
       }
-      const { location, session, uiToken } = await oauth.finish(url.searchParams, browser);
-      log.write(session
-        ? { event: "sign-in", outcome: "ok", person: person(session.identity), client: session.client.name }
-        : { event: "sign-in", outcome: "refused", reason: "cancelled or not on the list of people" });
+      const { location, session, uiToken, refused } = await oauth.finish(url.searchParams, browser);
+      if (session) log.write({ event: "sign-in", outcome: "ok", person: person(session.identity), client: session.client.name });
+      else if (refused) {
+        if (news.is(`refused ${refused.subject}`)) log.write({ event: "sign-in", outcome: "refused", reason: "not on the list of people", person: person(refused) });
+      } else if (news.is("cancelled")) log.write({ event: "sign-in", outcome: "refused", reason: "cancelled" });
       if (uiToken) response.setHeader("Set-Cookie", cookie(uiCookieName, uiToken, 8 * 3600));
       return redirect(response, location);
     } catch (error) {
       if (error instanceof TooLarge) throw error;
       if (!(error instanceof OAuthError)) {
-        console.error("Sign-in failed:", (error as Error).message);
-        log.write({ event: "sign-in", outcome: "error", reason: "identity provider" });
+        if (news.is("provider")) {
+          console.error("Sign-in failed:", (error as Error).message);
+          log.write({ event: "sign-in", outcome: "error", reason: "identity provider" });
+        }
         return html(response, 502, errorPage(accept, "Identity provider"));
       }
       return html(response, 400, errorPage(accept, error.message));
@@ -156,7 +175,11 @@ export function createEdge(config: Config): Server {
 
     const bearer = /^Bearer ([\w-]{43})$/i.exec(request.headers.authorization ?? "")?.[1];
     const session = bearer ? oauth.session(bearer) : undefined;
-    if (!session) return signInNeeded(response, request.headers.authorization !== undefined);
+    if (!session) {
+      const hasToken = request.headers.authorization !== undefined;
+      if (hasToken && news.is(`token ${source(request, config.behindProxy)}`)) log.write({ event: "call", outcome: "refused", reason: "no valid token" });
+      return signInNeeded(response, hasToken);
+    }
     if (request.method !== "POST") {
       response.setHeader("Allow", "POST");
       return json(response, 405, { error: "method_not_allowed" });
@@ -174,14 +197,14 @@ export function createEdge(config: Config): Server {
       return log.write({
         event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
         ...(call.tool === undefined ? {} : { tool: call.tool }),
-        ...(level === "full" && call.arguments !== undefined ? { arguments: call.arguments } : {}),
+        ...(level === "full" && call.arguments !== undefined ? { arguments: shorten(call.arguments) } : {}),
         ms: Date.now() - started,
       });
     };
 
     const wait = limiter.take(session.identity.subject);
     if (wait) {
-      if (limiter.isNews(session.identity.subject)) write({ outcome: "refused", reason: "limit", status: 429 }, { known: false });
+      if (news.is(`limit ${session.identity.subject}`)) write({ outcome: "refused", reason: "limit", status: 429 }, { known: false });
       response.setHeader("Retry-After", wait);
       return rpcError(response, 429, call.id, -32000, `Too many calls, try again in ${wait} seconds`);
     }
@@ -192,8 +215,8 @@ export function createEdge(config: Config): Server {
     const refusal = (tool: unknown): string | undefined => {
       if (!isToolName(tool)) return "no valid tool name";
       if (blocks.get(tool)) return "blocked";
-      if (odata.owns(tool)) return rules.grants(person(session.identity), tool) ? undefined : "no rule allows it for the person";
-      return rules.allows(person(session.identity), tool, session.identity.email !== "") ? undefined : "not in the rules of the person";
+      if (odata.owns(tool)) return rules.grants(people.names(session.identity), tool) ? undefined : "no rule allows it for the person";
+      return rules.allows(people.names(session.identity), tool) ? undefined : "not in the rules of the person";
     };
     if (call.id !== undefined && !methods.includes(call.method)) {
       write({ outcome: "refused", reason: "unknown method", status: 404 });
@@ -229,7 +252,9 @@ export function createEdge(config: Config): Server {
       return bridge.all(request.headers, call.message, idToken, (tool) => !odata.owns(tool) && allowed(tool), more);
     };
     const [{ status, body: content, outcome, reason }, setting] = await Promise.all([answer(), ofBridge ? bridge.logSetting(call.tool!, idToken) : undefined]);
-    write({ outcome, status, ...(reason === undefined ? {} : { reason }) }, setting);
+    const isLogged = write({ outcome, status, ...(reason === undefined ? {} : { reason }) }, setting);
+    // A change has its first entry already, and the client must hear that it was saved
+    if (!isLogged && call.tool !== undefined && !ofBridge && !odata.writes(call.tool)) return rpcError(response, 503, call.id, -32000, "The log of the edge is not writable");
     response.statusCode = status;
     if (content !== undefined) response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.end(content);
@@ -250,6 +275,20 @@ export function createEdge(config: Config): Server {
     });
   };
   return config.tls ? createHttpsServer(config.tls, listener) : createHttpServer(listener);
+}
+
+/** Who sends requests without a sign-in. A network gets one IPv6 range, so the last part of the address does not count. */
+function source(request: IncomingMessage, behindProxy: boolean): string {
+  const forwarded = behindProxy ? String(request.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() : "";
+  const address = forwarded || request.socket.remoteAddress || "";
+  return address.includes(":") && !address.startsWith("::ffff:") ? address.split(":").slice(0, 4).join(":") : address;
+}
+
+const maxLoggedArguments = 10_000;
+
+function shorten(value: unknown): unknown {
+  const text = JSON.stringify(value);
+  return text.length > maxLoggedArguments ? `${text.slice(0, maxLoggedArguments)}… (${text.length} characters)` : value;
 }
 
 /** Only what the edge needs. SAP checks the message itself. */

@@ -17,7 +17,7 @@ test("without a verified e-mail address rules do not silently fail to apply", as
   assert.match(await use(), /secret data/, "no rules at all: SAP decides alone");
   await wish(cookie, "rule", { name: "R", people: ["ben@example.com"], tools: [] });
   assert.match(await use(), /does not allow this tool/, "nobody knows whether this is Ben");
-  await wish(cookie, "rule", { name: "S", people: ["222"], tools: ["orders"] });
+  await wish(cookie, "rule", { name: "S", people: ["sub:222"], tools: ["orders"] });
   assert.match(await use(), /secret data/, "a rule can name the ID of the account");
 });
 
@@ -101,5 +101,5 @@ test("no change through OData without an entry in the log", async (t) => {
   const refused = await create();
   assert.deepEqual([refused.status, posts()], [503, 1]);
   assert.match(await refused.text(), /Nothing was changed/);
-  assert.equal((await all.call(access_token, rpc("tools/call", { name: "ERP_orders_Order_read" }))).status, 200);
+  assert.equal((await all.call(access_token, rpc("tools/call", { name: "ERP_orders_Order_read" }))).status, 503);
 });

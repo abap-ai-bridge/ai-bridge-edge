@@ -1,4 +1,4 @@
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 export type LogEntry = {
@@ -46,14 +46,15 @@ export class EdgeLog {
     }
   }
 
-  /** Entries of the last days, the newest first */
-  read(days: number): object[] {
+  /** Entries of the last days, the newest first and at most max */
+  read(days: number, max: number): object[] {
     const entries: object[] = [];
-    for (let back = 0; back < days; back++) {
+    for (let back = 0; back < days && entries.length < max; back++) {
       const day = new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
       const file = join(this.#folder, `edge-${day}.jsonl`);
       if (!existsSync(file)) continue;
-      for (const line of readFileSync(file, "utf8").split("\n").reverse()) {
+      for (const line of linesFromEnd(file)) {
+        if (entries.length >= max) break;
         if (!line) continue;
         try {
           entries.push(JSON.parse(line) as object);
@@ -72,5 +73,27 @@ export class EdgeLog {
       const day = /^edge-(\d{4}-\d\d-\d\d)\.jsonl$/.exec(name)?.[1];
       if (day && day < oldest) rmSync(join(this.#folder, name));
     }
+  }
+}
+
+/** The file can be larger than the memory, so only the end is read */
+function* linesFromEnd(file: string): Generator<string> {
+  const handle = openSync(file, "r");
+  try {
+    let rest = Buffer.alloc(0);
+    for (let end = fstatSync(handle).size; end > 0;) {
+      const start = Math.max(0, end - 1_000_000);
+      const block = Buffer.alloc(end - start);
+      readSync(handle, block, 0, block.length, start);
+      const text = Buffer.concat([block, rest]);
+      const first = start === 0 ? 0 : text.indexOf(10) + 1; // the first line can begin in the block before
+      if (start === 0 || first > 0) {
+        yield* text.subarray(first).toString("utf8").split("\n").reverse();
+        rest = Buffer.from(text.subarray(0, first));
+      } else rest = text;
+      end = start;
+    }
+  } finally {
+    closeSync(handle);
   }
 }

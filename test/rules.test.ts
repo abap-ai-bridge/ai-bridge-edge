@@ -43,7 +43,7 @@ test("several rules of a person add up, a star stands for one system", () => {
   rules.save({ name: "a", people: ["anna@example.com"], tools: ["EWM_*"] });
   rules.save({ name: "b", people: ["anna@example.com", "ben@example.com"], tools: ["ERP_orders"] });
   const again = new Rules(folder);
-  const allowed = (person: string) => ["EWM_post", "EWM_read_all", "ERP_orders", "ERP_post", "EWMX_post", "orders"].filter((tool) => again.allows(person, tool));
+  const allowed = (person: string) => ["EWM_post", "EWM_read_all", "ERP_orders", "ERP_post", "EWMX_post", "EWMx"].filter((tool) => again.allows({ now: [person], ever: [person], hasAddress: true }, tool));
   assert.deepEqual(allowed("anna@example.com"), ["EWM_post", "EWM_read_all", "ERP_orders"]);
   assert.deepEqual(allowed("ben@example.com"), ["ERP_orders"]);
   assert.equal(allowed("carl@example.com").length, 6);

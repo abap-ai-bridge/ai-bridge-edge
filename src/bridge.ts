@@ -9,7 +9,11 @@ export type Tool = Record<string, unknown> & { name: string };
 /** How SAP wants a tool to be logged at the edge. Without level SAP says nothing, `known` is false if the tool was not in the list. */
 export type LogSetting = { known: boolean; level?: "full" | "short" | "none"; reads?: boolean };
 type Message = Record<string, unknown>;
-type Reply = { system: SapSystem; message?: Message; answer: Answer };
+/** isUnclear: the message may have arrived, but there is no usable answer */
+type Reply = { system: SapSystem; message?: Message; answer: Answer; isUnclear?: boolean };
+
+// With these there was no connection, so nothing can have happened
+const notConnected = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"];
 
 const versions = ["2026-07-28", "2025-11-25", "2025-06-18"];
 const maxAnswer = 20_000_000;
@@ -43,7 +47,15 @@ export class Bridge {
     if (!target) return { status: 200, outcome: "refused", reason: "unknown tool", body: errorBody(message.id, -32602, "Unknown tool") };
     const { system, name } = target;
     const own = { ...message, params: { ...params, name } };
-    return (await this.#send(system, { ...headers, ...(headers["mcp-name"] === undefined ? {} : { "mcp-name": name }) }, own, idToken)).answer;
+    const { answer, message: content, isUnclear } = await this.#send(system, { ...headers, ...(headers["mcp-name"] === undefined ? {} : { "mcp-name": name }) }, own, idToken);
+    if (isUnclear) {
+      // As a result of the tool, so that the model reads it and does not just try again
+      const modern = isObject(params._meta) && params._meta["io.modelcontextprotocol/protocolVersion"] !== undefined;
+      const text = "There was no usable answer from SAP. It is not known whether the call was carried out. Check that before you repeat a change.";
+      const result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text }], isError: true };
+      return { ...answer, status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) };
+    }
+    return isObject(content?.result) && content.result.isError === true ? { ...answer, outcome: "error", reason: "the tool reported an error" } : answer;
   }
 
   /** initialize, server/discover, tools/list and everything that SAP answers itself */
@@ -185,7 +197,9 @@ export class Bridge {
       body = await readText(response, maxAnswer);
     } catch (error) {
       console.error(`Call failed${system.alias ? ` (${system.alias})` : ""}:`, (error as Error).message);
-      return failed(502, "error", "not reachable", "The SAP system is not reachable");
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      const isSure = notConnected.includes(code) || /^(ERR_TLS|CERT_|DEPTH_ZERO|SELF_SIGNED|UNABLE_TO)/.test(code);
+      return isSure ? failed(502, "error", "not reachable", "The SAP system is not reachable") : { ...failed(502, "error", "no answer", "The SAP system did not answer"), isUnclear: true };
     }
     // Not 401: a new sign-in at the edge would not help, and clients would ask for it again and again
     if (status === 401) return failed(403, "refused", "SAP did not accept the person", "SAP did not accept this sign-in. Is the account assigned to an SAP user?");
@@ -193,7 +207,7 @@ export class Bridge {
     if (status === 202) return { system, answer: { status, outcome: "ok" } };
     const content = /^application\/json\b/i.test(type) ? parseExact(body) : undefined;
     // SAP answers with an HTML page if the service is missing or has failed
-    if (!isObject(content)) return failed(502, "error", "SAP sent no MCP answer", `SAP sent no MCP answer (HTTP ${status})`);
+    if (!isObject(content)) return { ...failed(502, "error", "SAP sent no MCP answer", `SAP sent no MCP answer (HTTP ${status})`), isUnclear: status >= 500 || status < 300 };
     return { system, message: content, answer: { status, body, outcome: status < 400 ? "ok" : "error" } };
   }
 }

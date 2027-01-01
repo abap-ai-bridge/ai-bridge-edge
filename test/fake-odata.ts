@@ -46,6 +46,7 @@ export async function fakeOData() {
     }
     if (headers["x-csrf-token"] !== "T1" || headers.cookie !== "SAP_SESSIONID=s1") return fail(403, "CSRF token validation failed");
     if (state.write === "html") return response.writeHead(500, { "content-type": "text/html" }).end("<html>SAP internals</html>");
+    if (state.write === "empty") return response.writeHead(201, { "content-type": "application/json" }).end();
     if (state.write === "cut") return request.socket.destroy();
     if (method === "POST") return json(201, isV4 ? { Id: 8, Note: "n" } : { d: { Material: "M2" } });
     if (!headers["if-match"]) return fail(428, "precondition required");
