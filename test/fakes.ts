@@ -54,7 +54,7 @@ export async function fakeProvider() {
 /** The bridge in SAP: remembers what arrived and answers like ZCL_AIB_MCP_PROTOCOL */
 export async function fakeSap() {
   const calls: { headers: IncomingHttpHeaders; body: string; person: string }[] = [];
-  const state = { status: 200, html: false };
+  const state: { status: number; html: boolean; tools?: object[] } = { status: 200, html: false };
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -69,7 +69,7 @@ export async function fakeSap() {
     const results: Record<string, object> = {
       initialize: { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "sap", version: "1" } },
       "server/discover": { supportedVersions: ["2026-07-28", "2025-11-25"], capabilities: { tools: {} }, ttlMs: 1000, cacheScope: "private" },
-      "tools/list": { tools: [{ name: `orders_of_${person}`, inputSchema: { type: "object" } }], ttlMs: 1000, cacheScope: "private" },
+      "tools/list": { tools: state.tools ?? [{ name: `orders_of_${person}`, inputSchema: { type: "object" } }], ttlMs: 1000, cacheScope: "private" },
       "tools/call": { content: [{ type: "text", text: `secret data of ${person}` }], isError: false },
     };
     response.writeHead(state.status, { "content-type": "application/json" })

@@ -26,6 +26,7 @@ jobs:
       - name: The container starts and answers
         run: |
           docker run -d --name edge --read-only --tmpfs /tmp -v edge:/data -p 8080:8080 \
-            -e EDGE_URL=http://localhost:8080 -e OIDC_CLIENT_ID=test -e OIDC_CLIENT_SECRET=test \
+            -e EDGE_URL=http://localhost:8080 -e EDGE_ADMINS=anna@example.com -e OIDC_CLIENT_ID=test -e OIDC_CLIENT_SECRET=test \
             -e SAP_URL=https://sap.example.com/sap/bc/http/sap/zaib_mcp/demo edge
           curl --fail --retry 10 --retry-delay 1 --retry-all-errors http://localhost:8080/health || { docker logs edge; exit 1; }
+          curl --fail --silent --output /dev/null http://localhost:8080/ui/index.html

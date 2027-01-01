@@ -3,17 +3,21 @@ import { createServer as createHttpServer, type IncomingMessage, type RequestLis
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { Blocks, isToolName } from "./blocks.ts";
 import { isLoopback, type Config } from "./config.ts";
+import { json, person, readBody, readText, TooLarge } from "./http.ts";
 import { hasDuplicateNames, isObject } from "./json.ts";
 import { Limiter } from "./limiter.ts";
 import { EdgeLog, type LogEntry } from "./log.ts";
 import { AuthorizationServer, OAuthError } from "./oauth.ts";
 import { IdentityProvider, SignInExpired } from "./oidc.ts";
-import { consentPage, errorPage } from "./pages.ts";
+import { consentPage, errorPage, signedOutPage } from "./pages.ts";
 import { SapSystem } from "./sap.ts";
 import { randomToken } from "./store.ts";
+import { UserInterface } from "./ui.ts";
 
 const maxMcpBody = 262_144; // the same as in SAP
+const maxToolList = 10_000_000;
 const maxFormBody = 16_384;
 
 type Call = { id?: string | number; method: string; tool?: string; arguments?: unknown };
@@ -23,9 +27,14 @@ export function createEdge(config: Config): Server {
   const sap = new SapSystem(config);
   const limiter = new Limiter(config.callsPerMinute);
   const log = new EdgeLog(config.dataDir, config.logDays);
+  const blocks = new Blocks(config.dataDir);
+  const ui = config.admins.length ? new UserInterface({ config, oauth, sap, log, blocks }) : undefined;
   const stopFile = join(config.dataDir, "STOP");
   const secure = config.url.startsWith("https:");
   const cookieName = secure ? "__Host-edge-sign-in" : "edge-sign-in";
+  const uiCookieName = secure ? "__Host-edge-ui" : "edge-ui";
+  const cookie = (name: string, value: string, seconds: number): string =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? "; Secure" : ""}`;
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     response.setHeader("Cache-Control", "no-store");
@@ -40,6 +49,8 @@ export function createEdge(config: Config): Server {
       return json(response, 503, { error: "stopped", error_description: "The edge is switched off by its operator" });
     }
     if (url.pathname === "/mcp") return mcp(request, response);
+
+    if (ui && (url.pathname === "/ui" || url.pathname.startsWith("/ui/"))) return webInterface(ui, route, url, request, response);
 
     switch (route) {
       case "GET /.well-known/oauth-protected-resource":
@@ -58,6 +69,32 @@ export function createEdge(config: Config): Server {
     }
   };
 
+  async function webInterface(ui: UserInterface, route: string, url: URL, request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const token = readCookie(request, uiCookieName);
+    const session = oauth.uiSession(token);
+    if (url.pathname.startsWith("/ui/api/"))
+      return session ? ui.data(route, url, request, response, session) : json(response, 401, { error: "unauthorized" });
+    if (route === "GET /ui/refused") return html(response, 403, errorPage(request.headers["accept-language"], "EDGE_ADMINS"));
+    if (route === "GET /ui/sign-out") {
+      oauth.endUi(token);
+      response.setHeader("Set-Cookie", cookie(uiCookieName, "", 0));
+      return html(response, 200, signedOutPage(request.headers["accept-language"]));
+    }
+    if (request.method !== "GET") return json(response, 404, { error: "not_found" });
+    if (url.pathname === "/ui") return redirect(response, `${config.url}/ui/`);
+    if (url.pathname === "/ui/" && !session) {
+      const own = readCookie(request, cookieName) || randomToken();
+      response.setHeader("Set-Cookie", cookie(cookieName, own, 3600));
+      try {
+        return redirect(response, await oauth.startUi(own));
+      } catch (error) {
+        console.error("Sign-in failed:", (error as Error).message);
+        return html(response, 502, errorPage(request.headers["accept-language"], "Identity provider"));
+      }
+    }
+    return ui.file(url.pathname.slice("/ui/".length), response);
+  }
+
   async function browserStep(route: string, url: URL, request: IncomingMessage, response: ServerResponse): Promise<void> {
     const accept = request.headers["accept-language"];
     // No form-action here: browsers would apply it to every redirect after the form, up to the client
@@ -68,7 +105,7 @@ export function createEdge(config: Config): Server {
       if (route === "GET /authorize") {
         const own = browser || randomToken();
         const { id, client, redirectHost } = oauth.start(url.searchParams, own);
-        response.setHeader("Set-Cookie", `${cookieName}=${own}; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600${secure ? "; Secure" : ""}`);
+        response.setHeader("Set-Cookie", cookie(cookieName, own, 3600));
         const local = isLoopback(new URL(`http://${redirectHost}`));
         return html(response, 200, consentPage(accept, { id, client: client.name, redirectHost, local }));
       }
@@ -77,10 +114,11 @@ export function createEdge(config: Config): Server {
         const id = form.get("id") ?? "";
         return redirect(response, form.get("answer") === "yes" ? await oauth.confirm(id, browser) : oauth.cancel(id, browser));
       }
-      const { location, session } = await oauth.finish(url.searchParams, browser);
+      const { location, session, uiToken } = await oauth.finish(url.searchParams, browser);
       log.write(session
         ? { event: "sign-in", outcome: "ok", person: person(session.identity), client: session.client.name }
         : { event: "sign-in", outcome: "refused", reason: "cancelled or not on the list of people" });
+      if (uiToken) response.setHeader("Set-Cookie", cookie(uiCookieName, uiToken, 8 * 3600));
       return redirect(response, location);
     } catch (error) {
       if (error instanceof TooLarge) throw error;
@@ -136,6 +174,11 @@ export function createEdge(config: Config): Server {
       return rpcError(response, 429, call.id, -32000, `Too many calls, try again in ${wait} seconds`);
     }
 
+    if (call.method === "tools/call" && (!isToolName(call.tool) || blocks.get(call.tool))) {
+      write({ outcome: "refused", reason: isToolName(call.tool) ? "blocked" : "no valid tool name", status: 200 });
+      return rpcError(response, 200, call.id, -32602, isToolName(call.tool) ? `The tool ${call.tool} is blocked at the edge` : "Invalid tool name");
+    }
+
     let answer: IncomingMessage;
     try {
       answer = await sap.send(request.headers, body, await oauth.idToken(session));
@@ -168,10 +211,12 @@ export function createEdge(config: Config): Server {
     response.statusCode = status;
     if (isJson) response.setHeader("Content-Type", "application/json; charset=utf-8");
     try {
-      await pipeline(answer, response);
+      if (isJson && blocks.size && call.method === "tools/list") response.end(withoutBlocked(await readText(answer, maxToolList), blocks));
+      else await pipeline(answer, response);
       write({ outcome: status < 400 ? "ok" : "error", status });
     } catch {
       write({ outcome: "error", reason: "connection lost", status });
+      response.destroy();
     }
   }
 
@@ -192,17 +237,11 @@ export function createEdge(config: Config): Server {
   return config.tls ? createHttpsServer(config.tls, listener) : createHttpServer(listener);
 }
 
-class TooLarge extends Error {}
-
-async function readBody(request: IncomingMessage, max: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > max) throw new TooLarge();
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
+function withoutBlocked(content: string, blocks: Blocks): string {
+  const message: unknown = JSON.parse(content);
+  if (!isObject(message) || !isObject(message.result) || !Array.isArray(message.result.tools)) return content;
+  const tools = message.result.tools.filter((tool) => !isObject(tool) || typeof tool.name !== "string" || !blocks.get(tool.name));
+  return JSON.stringify({ ...message, result: { ...message.result, tools } });
 }
 
 /** Only what the log needs. SAP checks the message itself. */
@@ -219,24 +258,16 @@ function readCall(body: Buffer): Call | undefined {
   const call: Call = { method: method.slice(0, 100) };
   if (typeof id === "string" || typeof id === "number") call.id = id;
   if (method === "tools/call" && isObject(params)) {
-    call.tool = String(params.name).slice(0, 200);
+    call.tool = typeof params.name === "string" ? params.name.slice(0, 200) : "";
     call.arguments = params.arguments;
   }
   return call;
 }
 
-const person = (identity: { email: string; subject: string }): string => identity.email || identity.subject;
-
 function readCookie(request: IncomingMessage, name: string): string {
   const entry = (request.headers.cookie ?? "").split(";").map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
   const value = entry?.slice(name.length + 1) ?? "";
   return /^[\w-]{43}$/.test(value) ? value : "";
-}
-
-function json(response: ServerResponse, status: number, body: object): void {
-  response.statusCode = status;
-  response.setHeader("Content-Type", "application/json; charset=utf-8");
-  response.end(JSON.stringify(body));
 }
 
 function html(response: ServerResponse, status: number, body: string): void {

@@ -7,8 +7,9 @@ MCP server in front of SAP, for your own computer or network. People sign in wit
 | The edge does | The edge does not |
 | --- | --- |
 | sign-in with OAuth, as MCP clients expect it | hold SAP passwords or a technical user |
-| pass calls on with the ID token of the person | decide about authorizations |
-| limit calls per person | change or filter messages |
+| pass calls on with the ID token of the person | grant authorizations |
+| limit calls per person | change messages, except for blocked tools in the list |
+| block tools | add tools |
 | write its own log | log returned data |
 | switch everything off with one file | serve several systems or access points, this comes later |
 
@@ -53,6 +54,22 @@ In Docker the certificate has to be mounted into the container, and `localhost` 
 ```
 claude mcp add --transport http abap http://localhost:8080/mcp
 ```
+
+## Web interface
+
+People in `EDGE_ADMINS` (Google e-mail addresses, separated by commas) open `http://localhost:8080/ui/`. It is in English and German and looks like an SAP Fiori app. Without `EDGE_ADMINS` there is no interface. Docker builds it with the image. With Node.js run this once, and again after every update:
+
+```
+npm run build:ui
+```
+
+| Tab | Content |
+| --- | --- |
+| Tools | The tools that your own SAP user may use. **Block** takes a tool away from everyone who comes through this edge: it disappears from the list, and calls are refused at once |
+| Access points | The access point of this edge with its settings |
+| Log | The log of the edge, up to 31 days |
+
+Blocks are in `data/blocked-tools.json`. They only apply at the edge, not to people who call SAP directly.
 
 ## Operation
 
@@ -113,7 +130,7 @@ npm ci
 npm test   # type check, then tests without SAP and Google
 ```
 
-The only package at run time is [jose](https://github.com/panva/jose) for checking tokens. There are no SAP libraries in this repository.
+The only package at run time is [jose](https://github.com/panva/jose) for checking tokens. The interface is built with [OpenUI5](https://openui5.org) (Apache 2.0), which the build downloads. No other SAP software is needed.
 
 ## License
 

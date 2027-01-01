@@ -18,6 +18,8 @@ export type Config = {
   sapTimeoutMs: number;
   /** E-mail addresses that may sign in, empty: everyone whom SAP accepts */
   people: string[];
+  /** E-mail addresses that may use the web interface, empty: there is none */
+  admins: string[];
   clients: Client[];
   callsPerMinute: number;
   sessionHours: number;
@@ -59,6 +61,8 @@ export function readConfig(env: Env): Config {
   };
   const file = (name: string): Buffer | undefined => (env[name]?.trim() ? readFileSync(env[name].trim()) : undefined);
 
+  const addresses = (name: string): string[] => (env[name] ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+
   const own = address("EDGE_URL", required("EDGE_URL"));
   if (own.pathname !== "/" || own.search || own.hash) throw new Error("EDGE_URL must be an address without a path");
   const issuer = env.OIDC_ISSUER?.trim() || "https://accounts.google.com";
@@ -83,7 +87,8 @@ export function readConfig(env: Env): Config {
     sapUrl: address("SAP_URL", required("SAP_URL")),
     ...(env.SAP_CERT_FILE?.trim() ? { sapCert: readFileSync(env.SAP_CERT_FILE.trim(), "utf8") } : {}),
     sapTimeoutMs: number("SAP_TIMEOUT_SECONDS", 60, 600) * 1000,
-    people: (env.EDGE_PEOPLE ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean),
+    people: addresses("EDGE_PEOPLE"),
+    admins: addresses("EDGE_ADMINS"),
     clients: [claudeCode, ...readClients(file("EDGE_CLIENTS_FILE"))],
     callsPerMinute: number("EDGE_CALLS_PER_MINUTE", 60, 100_000),
     sessionHours: number("EDGE_SESSION_HOURS", 168, 8760),
