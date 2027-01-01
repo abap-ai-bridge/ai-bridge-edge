@@ -123,6 +123,39 @@
                   </Table>
                 </VBox>
               </IconTabFilter>
+              <IconTabFilter key="odata" text="{i18n>odata}" visible="{view>/hasOData}">
+                <VBox>
+                  <MessageStrip text="{i18n>odataHint}" showIcon="true" class="sapUiTinyMarginBottom" visible="{= !${/odataProblem} }"/>
+                  <MessageStrip type="Warning" text="{parts: ['i18n>odataProblem', '/odataProblem'], formatter: 'format.text'}" showIcon="true" class="sapUiTinyMarginBottom" visible="{= !!${/odataProblem} }"/>
+                  <Table id="odataTable" items="{/odata}" mode="MultiSelect" growing="true" growingThreshold="50" sticky="HeaderToolbar,ColumnHeaders" noDataText="{i18n>noData}" autoPopinMode="true" hiddenInPopin="Low" contextualWidth="Auto"
+                    selectionChange=".onSelectEntity" busy="{view>/odataBusy}" busyIndicatorDelay="200">
+                    <headerToolbar>
+                      <OverflowToolbar>
+                        <Title text="{parts: ['i18n>odataTitle', 'view>/odataCount'], formatter: 'format.text'}" level="H2"/>
+                        <ToolbarSpacer/>
+                        <Button text="{i18n>odata.read}" type="Transparent" enabled="{view>/entitySelected}" press=".onSwitchRead"/>
+                        <Button text="{i18n>odata.write}" type="Transparent" enabled="{view>/entityWritable}" press=".onSwitchWrite"/>
+                        <Button text="{i18n>odata.off}" type="Transparent" enabled="{view>/entitySelected}" press=".onSwitchOff"/>
+                        <Button icon="sap-icon://refresh" tooltip="{i18n>refresh}" type="Transparent" press=".onRefreshOData"/>
+                      </OverflowToolbar>
+                    </headerToolbar>
+                    <columns>
+                      <Column importance="High"><Text text="{i18n>entity}"/></Column>
+                      <Column importance="High"><Text text="{i18n>service}"/></Column>
+                      <Column importance="Low" width="8rem"><Text text="{i18n>odataVersion}"/></Column>
+                      <Column importance="High" width="12rem"><Text text="{i18n>status}"/></Column>
+                    </columns>
+                    <items>
+                      <ColumnListItem>
+                        <ObjectIdentifier title="{entity}"/>
+                        <ObjectIdentifier title="{service}" text="{description}"/>
+                        <Text text="{version}"/>
+                        <ObjectStatus text="{parts: ['read', 'write'], formatter: '.switchText'}" state="{= ${write} ? 'Warning' : ${read} ? 'Success' : 'None' }"/>
+                      </ColumnListItem>
+                    </items>
+                  </Table>
+                </VBox>
+              </IconTabFilter>
               <IconTabFilter key="access" text="{i18n>access}">
                 <Table id="accessTable" items="{/access}" noDataText="{i18n>noData}" autoPopinMode="true" hiddenInPopin="Low" contextualWidth="Auto">
                   <headerToolbar><OverflowToolbar><Title text="{parts: ['i18n>accessTitle', 'view>/accessCount'], formatter: 'format.text'}" level="H2"/></OverflowToolbar></headerToolbar>
@@ -140,7 +173,7 @@
                       <ObjectIdentifier title="{= ${alias} || '–' }" text="{description}"/>
                       <Text text="{name}"/>
                       <Text text="{address}"/>
-                      <VBox><Text text="{system}"/><Text text="{i18n>client} {client}" visible="{= !!${client} }"/></VBox>
+                      <VBox><Text text="{system}"/><Text text="{i18n>client} {client}" visible="{= !!${client} }"/><Text text="{path: 'services', formatter: '.servicesText'}" visible="{= ${services}.length > 0 }"/></VBox>
                       <Text text="{parts: ['people', 'i18n>peopleList', 'i18n>peopleAll'], formatter: 'format.people'}"/>
                       <Text text="{callsPerMinute}"/>
                       <Text text="{= ${log} === 'full' ? ${i18n>log.full} : ${i18n>log.short} }"/>

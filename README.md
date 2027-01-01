@@ -2,14 +2,14 @@
 
 MCP server in front of SAP, for your own computer or network. People sign in with their Google account, and every call runs in SAP as their own user. Roles, tools and business logic stay in SAP: the edge can only take away, never grant.
 
-**Status:** first version, in development, not for production. Tested against a simulated identity provider and a simulated SAP system, and with the official MCP client in protocol versions 2026-07-28 and 2025-11-25. **Not tested yet:** a real SAP system, real Google accounts, Claude Code. All repositories: [overview](https://github.com/abap-ai-bridge/ai-bridge#all-repositories).
+**Status:** first version, in development, not for production. Tested against a simulated identity provider and a simulated SAP system, and with the official MCP client in protocol versions 2026-07-28 and 2025-11-25. **Not tested yet:** a real SAP system, real OData services, real Google accounts, Claude Code. All repositories: [overview](https://github.com/abap-ai-bridge/ai-bridge#all-repositories).
 
 | The edge does | The edge does not |
 | --- | --- |
 | sign-in with OAuth, as MCP clients expect it | hold SAP passwords or a technical user |
 | pass calls on with the ID token of the person | grant authorizations |
 | limit calls per person | change messages, except for blocked tools and the alias of a system |
-| block tools, for everyone or by person | add tools |
+| block tools, for everyone or by person | add tools on its own, only for [OData services](#odata-services) that you enter and switch on |
 | write its own log | log returned data |
 | switch everything off with one file | keep business data |
 
@@ -24,7 +24,7 @@ Tokens are only kept in memory. After a restart everyone signs in again.
 
 ## Before you start
 
-- The [ABAP AI Bridge](https://github.com/abap-ai-bridge/ai-bridge-s4-install) in a system with transaction `SOIDC`, `SAP_BASIS` 7.56 or higher.
+- A system with transaction `SOIDC`, `SAP_BASIS` 7.56 or higher, and in it the [ABAP AI Bridge](https://github.com/abap-ai-bridge/ai-bridge-s4-install) or OData services.
 - The logon with a Google ID token works, see [Sign in with Google](https://github.com/abap-ai-bridge/ai-bridge-mcp/blob/main/docs/oauth-google.md).
 - Node.js 24 or Docker, on a computer that reaches SAP and Google.
 
@@ -73,6 +73,36 @@ One edge can connect several systems or access points. Clients see one MCP serve
 
 Whoever can change this file decides where the sign-in of every person is sent. Protect it like a password. A change needs a restart.
 
+## OData services
+
+For systems or data without tools of the ABAP AI Bridge. The edge turns the entities of an OData service, V2 or V4, into tools. Enter the service in `systems.json`, with the address of the service and not of an entity:
+
+```json
+[
+  { "alias": "ERP", "description": "S/4HANA, purchasing and finance", "url": "https://erp.example.com/sap/bc/http/sap/zaib_mcp/logistics",
+    "odata": [{ "name": "stock", "description": "Own service for stock per plant", "url": "https://erp.example.com/sap/opu/odata/sap/ZSTOCK_SRV?sap-client=100" }] }
+]
+```
+
+Without `url` the system needs no ABAP AI Bridge. The name of a service has up to 16 letters and digits. Then three things must come together before anybody can use an entity:
+
+1. It is switched on in the web interface, tab **OData**: reading, or reading and writing. Everything is off at first.
+2. A rule under **Permissions** names the tool, for example `ERP_stock_Plant_read`. *All tools of* a system does not include OData.
+3. SAP allows it. Every call runs as the signed-in person. The service must accept the logon with the ID token, and it must check authorizations itself.
+
+A rule also takes away everything that it does not name. If a person should keep the other tools, put them into the rule too.
+
+| Tool | Does |
+| --- | --- |
+| `..._read` | one row by key, or up to 200 rows with filter, selected fields and sorting |
+| `..._create`, `..._update`, `..._delete` | changes one row, only if writing is on |
+
+- Only simple fields. No navigation to other entities, also not in a filter, no actions and functions, no files.
+- No writing for entities with drafts.
+- If the service uses ETags, a change needs the `@etag` of the row that was read. This protects the changes of others.
+- A tool of the ABAP AI Bridge is the better choice if there is one: it has a description made for models, mandatory filters and its own log in SAP. OData calls are only in the log of the edge.
+- Use your own services. For services delivered by SAP, check first whether the SAP API policy and your contract allow access by AI agents.
+
 ## Web interface
 
 People in `EDGE_ADMINS` (Google e-mail addresses, separated by commas) open `http://localhost:8080/ui/`. It is in English and German and looks like an SAP Fiori app. Without `EDGE_ADMINS` there is no interface. Docker builds it with the image. With Node.js run this once, and again after every update:
@@ -85,6 +115,7 @@ npm run build:ui
 | --- | --- |
 | Tools | The tools that your own SAP user may use. **Block** takes a tool away from everyone who comes through this edge: it disappears from the list, and calls are refused at once |
 | Permissions | Rules about who may use which tools, see below |
+| OData | The entities of the connected OData services, switched off, for reading, or for reading and writing. Only visible if there is such a service |
 | Access points | The connected systems and access points with their settings |
 | Log | The log of the edge, up to 31 days |
 
@@ -92,14 +123,14 @@ npm run build:ui
 
 A rule has a name, people and the tools that they may use. Rules only take away:
 
-- People **without a rule** may use everything that SAP allows them.
+- People **without a rule** may use everything that SAP allows them, except [OData services](#odata-services): these always need a rule.
 - People **with a rule** may only use the tools in it, and only if SAP allows them too. Several rules of a person add up.
 - A rule without tools allows nothing. New tools in SAP are not in a rule automatically, except with *All tools of* a system.
 - A blocked tool stays blocked, whatever a rule says.
 
 Changes apply at once. Every change is in the log with the complete rule. You choose from the tools that your own SAP user may use, so the person who maintains rules needs a broad role in SAP.
 
-Blocks and rules are in `data/blocked-tools.json` and `data/rules.json`. Back them up: without these files nobody is restricted. They only apply at the edge, not to people who call SAP directly.
+Blocks and rules are in `data/blocked-tools.json` and `data/rules.json`, switched-on entities in `data/odata.json`. Back them up: without the first two nobody is restricted. They only apply at the edge, not to people who call SAP directly.
 
 ## Operation
 
@@ -160,7 +191,7 @@ npm ci
 npm test   # type check, then tests without SAP and Google
 ```
 
-The only package at run time is [jose](https://github.com/panva/jose) for checking tokens. The interface is built with [OpenUI5](https://openui5.org) (Apache 2.0), which the build downloads. No other SAP software is needed.
+Packages at run time: [jose](https://github.com/panva/jose) for checking tokens and [saxes](https://github.com/lddubeau/saxes) for the XML of OData services. The interface is built with [OpenUI5](https://openui5.org) (Apache 2.0), which the build downloads. No other SAP software is needed.
 
 ## License
 

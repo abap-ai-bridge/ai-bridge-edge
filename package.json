@@ -15,7 +15,8 @@
     "test": "npm run check && npm run unit"
   },
   "dependencies": {
-    "jose": "6.3.1"
+    "jose": "6.3.1",
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.6.0",

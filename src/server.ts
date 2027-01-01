@@ -3,13 +3,14 @@ import { createServer as createHttpServer, type IncomingMessage, type RequestLis
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { Blocks, isToolName } from "./blocks.ts";
-import { Bridge, errorBody } from "./bridge.ts";
+import { Bridge, errorBody, type Answer } from "./bridge.ts";
 import { isLoopback, type Config } from "./config.ts";
 import { json, person, readBody, TooLarge } from "./http.ts";
 import { hasDuplicateNames, isObject, parseExact } from "./json.ts";
 import { Limiter } from "./limiter.ts";
 import { EdgeLog, type LogEntry } from "./log.ts";
 import { AuthorizationServer, OAuthError } from "./oauth.ts";
+import { ODataServices } from "./odata.ts";
 import { IdentityProvider, SignInExpired } from "./oidc.ts";
 import { consentPage, errorPage, signedOutPage } from "./pages.ts";
 import { Rules } from "./rules.ts";
@@ -24,12 +25,14 @@ type Call = { message: Record<string, unknown>; id?: string | number; method: st
 
 export function createEdge(config: Config): Server {
   const oauth = new AuthorizationServer(config, new IdentityProvider(config));
-  const bridge = new Bridge(config.systems.map((system) => new SapSystem(system, config.sapTimeoutMs)));
+  const systems = config.systems.map((system) => ({ system: new SapSystem(system, config.sapTimeoutMs), services: system.services }));
+  const bridge = new Bridge(systems.map(({ system }) => system));
+  const odata = new ODataServices(systems, config.dataDir);
   const limiter = new Limiter(config.callsPerMinute);
   const log = new EdgeLog(config.dataDir, config.logDays);
   const blocks = new Blocks(config.dataDir);
   const rules = new Rules(config.dataDir);
-  const ui = config.admins.length ? new UserInterface({ config, oauth, bridge, log, blocks, rules }) : undefined;
+  const ui = config.admins.length ? new UserInterface({ config, oauth, bridge, log, blocks, rules, odata }) : undefined;
   const stopFile = join(config.dataDir, "STOP");
   const secure = config.url.startsWith("https:");
   const cookieName = secure ? "__Host-edge-sign-in" : "edge-sign-in";
@@ -181,6 +184,7 @@ export function createEdge(config: Config): Server {
     const refusal = (tool: unknown): string | undefined => {
       if (!isToolName(tool)) return "no valid tool name";
       if (blocks.get(tool)) return "blocked";
+      if (odata.owns(tool)) return rules.grants(person(session.identity), tool) ? undefined : "no rule allows it for the person";
       return rules.allows(person(session.identity), tool) ? undefined : "not in the rules of the person";
     };
     const refused = call.method === "tools/call" ? refusal(call.tool) : undefined;
@@ -202,9 +206,13 @@ export function createEdge(config: Config): Server {
       return rpcError(response, 502, call.id, -32000, "The identity provider is not reachable");
     }
 
-    const { status, body: content, outcome, reason } = call.method === "tools/call"
-      ? await bridge.call(request.headers, call.message, idToken)
-      : await bridge.all(request.headers, call.message, idToken, (tool) => !refusal(tool));
+    const allowed = (tool: string): boolean => !refusal(tool);
+    const answer = async (): Promise<Answer> => {
+      if (call.method === "tools/call") return odata.owns(call.tool!) ? odata.call(call.message, call.tool!, idToken) : bridge.call(request.headers, call.message, idToken);
+      const more = !odata.any ? undefined : call.method === "tools/list" ? await odata.list(idToken, allowed) : { tools: [], problems: [] };
+      return bridge.all(request.headers, call.message, idToken, (tool) => !odata.owns(tool) && allowed(tool), more);
+    };
+    const { status, body: content, outcome, reason } = await answer();
     write({ outcome, status, ...(reason === undefined ? {} : { reason }) });
     response.statusCode = status;
     if (content !== undefined) response.setHeader("Content-Type", "application/json; charset=utf-8");

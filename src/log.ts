@@ -2,7 +2,7 @@ import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readdirSy
 import { join } from "node:path";
 
 export type LogEntry = {
-  event: "call" | "sign-in" | "block" | "unblock" | "rule-saved" | "rule-deleted";
+  event: "call" | "sign-in" | "block" | "unblock" | "rule-saved" | "rule-deleted" | "odata-switched";
   outcome: "ok" | "refused" | "error";
   reason?: string;
   person?: string;
@@ -11,6 +11,9 @@ export type LogEntry = {
   tool?: string;
   arguments?: unknown;
   rule?: { name: string; people: string[]; tools: string[] };
+  entities?: string[];
+  read?: boolean;
+  write?: boolean;
   status?: number;
   ms?: number;
 };

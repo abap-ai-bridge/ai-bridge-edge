@@ -8,6 +8,7 @@ import type { Config } from "./config.ts";
 import { json, person, readBody } from "./http.ts";
 import { isObject } from "./json.ts";
 import type { EdgeLog } from "./log.ts";
+import type { ODataServices } from "./odata.ts";
 import type { AuthorizationServer, Session } from "./oauth.ts";
 import { readRule, type Rules } from "./rules.ts";
 
@@ -18,7 +19,7 @@ const types: Record<string, string> = {
 };
 const maxLogEntries = 2_000;
 
-type Parts = { config: Config; oauth: AuthorizationServer; bridge: Bridge; log: EdgeLog; blocks: Blocks; rules: Rules };
+type Parts = { config: Config; oauth: AuthorizationServer; bridge: Bridge; log: EdgeLog; blocks: Blocks; rules: Rules; odata: ODataServices };
 
 /** Files and data of the web interface. Only for people in EDGE_ADMINS, the caller has checked that for the data. */
 export class UserInterface {
@@ -57,8 +58,9 @@ export class UserInterface {
       case "GET /ui/api/tools":
         return json(response, 200, await this.#tools(session));
       case "GET /ui/api/access":
-        return json(response, 200, config.systems.map(({ alias, description, url: system }) => ({
-          name: system.pathname.split("/").filter(Boolean).at(-1) ?? "", alias, description, system: system.host, client: system.searchParams.get("sap-client") ?? "",
+        return json(response, 200, config.systems.map(({ alias, description, url: bridge, services }) => ({
+          name: bridge?.pathname.split("/").filter(Boolean).at(-1) ?? "", alias, description, services: services.map(({ name }) => name),
+          system: (bridge ?? services[0]!.url).host, client: (bridge ?? services[0]!.url).searchParams.get("sap-client") ?? "",
           address: `${config.url}/mcp`, log: config.log, callsPerMinute: config.callsPerMinute, people: config.people.length,
         })));
       case "GET /ui/api/log": {
@@ -67,14 +69,18 @@ export class UserInterface {
         return json(response, 200, { entries: entries.slice(0, maxLogEntries), more: entries.length > maxLogEntries });
       }
       case "POST /ui/api/block":
+      case "POST /ui/api/odata":
       case "POST /ui/api/rule":
       case "POST /ui/api/rule/delete": {
         const wish = await this.#wish(request, response);
         if (!wish) return;
         const by = person(session.identity);
         if (route === "POST /ui/api/block") return this.#block(wish, response, by);
+        if (route === "POST /ui/api/odata") return this.#switch(wish, response, by);
         return route === "POST /ui/api/rule" ? this.#saveRule(wish, response, by) : this.#deleteRule(wish, response, by);
       }
+      case "GET /ui/api/odata":
+        return json(response, 200, await this.#parts.odata.overview(await this.#parts.oauth.idToken(session), url.searchParams.has("fresh")));
       case "GET /ui/api/rules":
         return json(response, 200, this.#parts.rules.list() as object);
       default:
@@ -109,6 +115,14 @@ export class UserInterface {
     json(response, 200, {});
   }
 
+  #switch({ entities, read, write }: Record<string, unknown>, response: ServerResponse, by: string): void {
+    const { log, odata } = this.#parts;
+    if (typeof read !== "boolean" || typeof write !== "boolean" || !Array.isArray(entities)) return json(response, 400, { error: "invalid_request" });
+    const done = entities.filter((entry) => isObject(entry) && odata.set(String(entry.service), String(entry.entity), { read, write })).map(({ service, entity }) => `${service}/${entity}`);
+    if (done.length) log.write({ event: "odata-switched", outcome: "ok", person: by, entities: done, read, write });
+    json(response, done.length === entities.length ? 200 : 400, {});
+  }
+
   #saveRule(wish: Record<string, unknown>, response: ServerResponse, by: string): void {
     const values = readRule(wish);
     if (!values || (wish.id !== undefined && typeof wish.id !== "string")) return json(response, 400, { error: "invalid_request" });
@@ -126,8 +140,12 @@ export class UserInterface {
 
   /** The tools that SAP offers to this person, and everything that is blocked */
   async #tools(session: Session): Promise<object> {
-    const { blocks, oauth, bridge } = this.#parts;
-    const { tools: fromSap, problems } = await oauth.idToken(session).then((idToken) => bridge.listTools(idToken), (error: unknown) => {
+    const { blocks, oauth, bridge, odata } = this.#parts;
+    const { tools: fromSap, problems } = await oauth.idToken(session).then(async (idToken) => {
+      const [fromBridge, fromServices] = await Promise.all([bridge.listTools(idToken), odata.list(idToken, () => true)]);
+      const own = fromBridge.tools.filter(({ name }) => !odata.owns(name));
+      return { tools: [...own, ...fromServices.tools], problems: [...fromBridge.problems, ...fromServices.problems] };
+    }, (error: unknown) => {
       console.error("Renewal failed:", (error as Error).message);
       return { tools: [], problems: ["Identity provider"] };
     });

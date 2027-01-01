@@ -4,13 +4,18 @@ import { isObject } from "./json.ts";
 /** An MCP client that may ask for a sign-in. Its ID is the address of its published metadata. */
 export type Client = { id: string; name: string; redirectUris: string[] };
 
-/** One access point of the ABAP AI Bridge in one SAP system */
+/** An OData service, V2 or V4 */
+export type ServiceConfig = { name: string; description: string; url: URL };
+
+/** One SAP system with an access point of the ABAP AI Bridge, OData services or both */
 export type SystemConfig = {
   /** In front of every tool name, empty: the only system, names stay as they are */
   alias: string;
   /** What the system is for, people and models read it */
   description: string;
-  url: URL;
+  /** The access point, undefined: a system without the ABAP AI Bridge */
+  url?: URL;
+  services: ServiceConfig[];
   /** Certificate of the SAP system or of its issuer, for systems with a private certificate */
   cert?: string;
 };
@@ -88,15 +93,17 @@ export function readConfig(env: Env): Config {
   const list = file("EDGE_SYSTEMS_FILE");
   if (list && env.SAP_URL?.trim()) throw new Error("Use either SAP_URL or EDGE_SYSTEMS_FILE");
   const systems = (list ? readList(list, "EDGE_SYSTEMS_FILE") : [{
-    alias: env.SAP_ALIAS?.trim(), description: env.SAP_DESCRIPTION?.trim(), url: required("SAP_URL"), certFile: env.SAP_CERT_FILE?.trim(),
+    alias: env.SAP_ALIAS?.trim(), description: env.SAP_DESCRIPTION?.trim(), url: required("SAP_URL"), certFile: env.SAP_CERT_FILE?.trim(), odata: undefined,
   }]).map((entry, index, { length }): SystemConfig => {
     const where = list ? `EDGE_SYSTEMS_FILE, system ${index + 1}` : "SAP_URL";
     const { alias, description, url, certFile } = entry;
     for (const value of [alias, description, url, certFile]) if (value !== undefined && typeof value !== "string") throw new Error(`${where}: only texts are allowed`);
     if (alias && !/^[A-Za-z][A-Za-z0-9-]{0,15}$/.test(alias as string)) throw new Error(`${where}: an alias has up to 16 letters, digits or hyphens and starts with a letter`);
     if (!alias && length > 1) throw new Error(`${where}: with several systems everyone needs an alias`);
+    const services = readServices(entry.odata, where, address);
+    if (!url && !services.length) throw new Error(`${where}: url or odata is missing`);
     return {
-      alias: (alias as string) || "", description: (description as string) || "", url: address(where, (url as string) || ""),
+      alias: (alias as string) || "", description: (description as string) || "", services, ...(url ? { url: address(where, url as string) } : {}),
       ...(certFile ? { cert: readFileSync(certFile as string, "utf8") } : {}),
     };
   });
@@ -129,6 +136,18 @@ function readList(content: Buffer, name: string): Record<string, unknown>[] {
   const list: unknown = JSON.parse(content.toString("utf8"));
   if (!Array.isArray(list) || !list.every(isObject)) throw new Error(`${name} must contain a list of objects`);
   return list;
+}
+
+function readServices(value: unknown, where: string, address: (name: string, value: string) => URL): ServiceConfig[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every(isObject)) throw new Error(`${where}: odata must be a list of objects`);
+  const services = value.map(({ name, description = "", url }): ServiceConfig => {
+    if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(name)) throw new Error(`${where}: the name of an OData service has up to 16 letters and digits and starts with a letter`);
+    if (typeof description !== "string" || typeof url !== "string") throw new Error(`${where}: the OData service ${name} needs a url`);
+    return { name, description, url: address(`${where}, ${name}`, url) };
+  });
+  if (new Set(services.map(({ name }) => name.toLowerCase())).size < services.length) throw new Error(`${where}: every OData service needs another name`);
+  return services;
 }
 
 function readClients(content: Buffer | undefined): Client[] {
