@@ -1,3 +1,120 @@
-# ai-bridge-edge
+# ABAP AI Bridge: Edge
 
-ABAP AI Bridge: MCP server in front of SAP. In development, nothing usable yet.
+MCP server in front of SAP, for your own computer or network. People sign in with their Google account, and every call runs in SAP as their own user. Roles, tools and business logic stay in SAP: the edge can only take away, never grant.
+
+**Status:** first version, in development, not for production. Tested against a simulated identity provider and a simulated SAP system, and with the official MCP client in protocol versions 2026-07-28 and 2025-11-25. **Not tested yet:** a real SAP system, real Google accounts, Claude Code. All repositories: [overview](https://github.com/abap-ai-bridge/ai-bridge#all-repositories).
+
+| The edge does | The edge does not |
+| --- | --- |
+| sign-in with OAuth, as MCP clients expect it | hold SAP passwords or a technical user |
+| pass calls on with the ID token of the person | decide about authorizations |
+| limit calls per person | change or filter messages |
+| write its own log | log returned data |
+| switch everything off with one file | serve several systems or access points, this comes later |
+
+## How the sign-in works
+
+1. The MCP client opens the browser at the edge. The edge shows which program asks.
+2. You sign in at Google. The edge gets an ID token.
+3. The client gets a token of the edge, never the one from Google.
+4. With every call the edge sends the ID token to SAP. SAP checks it in `SOIDC` and logs on the mapped user.
+
+Tokens are only kept in memory. After a restart everyone signs in again.
+
+## Before you start
+
+- The [ABAP AI Bridge](https://github.com/abap-ai-bridge/ai-bridge-s4-install) in a system with transaction `SOIDC`, `SAP_BASIS` 7.56 or higher.
+- The logon with a Google ID token works, see [Sign in with Google](https://github.com/abap-ai-bridge/ai-bridge-mcp/blob/main/docs/oauth-google.md).
+- Node.js 24 or Docker, on a computer that reaches SAP and Google.
+
+## Set up
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/auth/clients) create an OAuth client of type **Web application**. Redirect address: `http://localhost:8080/callback`.
+2. In `SOIDC` enter this client ID, with the same settings as in the guide above. The client of the guide has another type and does not work here. Whether one issuer can have two configurations is not tested.
+3. Copy `.env.example` to `.env` and fill it in.
+4. Only for a system with a private certificate: export its certificate from the browser as a PEM file (Base64) and enter the file as `SAP_CERT_FILE`. The edge then accepts exactly this certificate, even if it was made for another host name.
+5. Start it:
+
+```
+npm ci --omit=dev
+npm start
+```
+
+or with Docker:
+
+```
+docker compose up -d --build
+```
+
+In Docker the certificate has to be mounted into the container, and `localhost` in `SAP_URL` means the container itself.
+
+6. Connect Claude Code, then type `/mcp` in Claude Code, choose `abap` and sign in:
+
+```
+claude mcp add --transport http abap http://localhost:8080/mcp
+```
+
+## Operation
+
+**Switch off:** create a file named `STOP` in the data folder. It works at once and without a restart: calls, sign-ins and renewals get HTTP 503. Delete the file to switch on again.
+
+```
+touch data/STOP                              # Node.js
+docker compose exec edge touch /data/STOP    # Docker
+```
+
+To lock out one person, lock the SAP user or remove the mapping. `EDGE_PEOPLE` limits who can sign in, a change needs a restart.
+
+**Log:** `data/log/edge-<day>.jsonl`, one line per call and sign-in with time, person, client, tool, outcome and duration. `EDGE_LOG=full` adds the arguments, which can contain personal data. The log in SAP is separate and stays the one that counts.
+
+**Settings:** all of them are in [.env.example](.env.example). Also possible:
+
+| Setting | Meaning |
+| --- | --- |
+| `OIDC_ISSUER` | another OpenID Connect provider, for example Microsoft Entra ID or Keycloak. Not tested |
+| `OIDC_CLIENT_SECRET_FILE` | reads the client secret from a file |
+| `EDGE_CLIENTS_FILE` | more MCP clients, see below |
+| `EDGE_TLS_CERT`, `EDGE_TLS_KEY` | HTTPS directly at the edge, PEM files |
+| `EDGE_HOST` | address to listen on, initially only `127.0.0.1` |
+| `EDGE_DATA` | data folder, initially `data` |
+| `SAP_TIMEOUT_SECONDS` | initially 60 |
+
+### More MCP clients
+
+Only known clients can start a sign-in, initially Claude Code. The edge does not load descriptions of clients from the internet. Add others in a JSON file:
+
+```json
+[{ "id": "https://client.example.com/metadata.json", "name": "Example", "redirectUris": ["https://client.example.com/callback"] }]
+```
+
+`id` is the address that the client sends as `client_id`, a *Client ID Metadata Document*. Clients that can only register themselves (*Dynamic Client Registration*) do not work.
+
+### Other computers
+
+Other computers need an address with HTTPS. Google accepts neither an IP address nor an internal name such as `edge.local` as redirect address, only `localhost` or a name below a public domain. The name may point to an internal address. The edge needs no access from the internet for this.
+
+claude.ai and the Claude apps call from the cloud of Anthropic. For them the edge must be [reachable from the internet](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). Do this only after the tests above.
+
+## If something fails
+
+| Symptom | Cause |
+| --- | --- |
+| "SAP did not accept this sign-in" | The account is not mapped to an SAP user, or client ID or keys are missing in `SOIDC` |
+| "SAP sent no MCP answer" | `SAP_URL` is wrong, or the service is not active |
+| "not reachable" | Network or certificate. The console of the edge shows the reason |
+| The browser shows "Unknown client" | See [More MCP clients](#more-mcp-clients) |
+| Google shows `redirect_uri_mismatch` | The redirect address at Google is not exactly `<EDGE_URL>/callback` |
+| A new sign-in is needed after some days | `EDGE_SESSION_HOURS`, or Google ended the sign-in because the app is still in testing there |
+
+## Development
+
+```
+npm ci
+npm test   # type check, then tests without SAP and Google
+```
+
+The only package at run time is [jose](https://github.com/panva/jose) for checking tokens. There are no SAP libraries in this repository.
+
+## License
+
+Apache License 2.0
