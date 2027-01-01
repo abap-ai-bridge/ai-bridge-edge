@@ -109,11 +109,7 @@ A rule also takes away everything that it does not name. If a person should keep
 
 ## Web interface
 
-People in `EDGE_ADMINS` (Google e-mail addresses or account IDs such as `sub:1234567890`, separated by commas) open `http://localhost:8080/ui/`. It is in English and German and looks like an SAP Fiori app. Without `EDGE_ADMINS` there is no interface. Docker builds it with the image. With Node.js run this once, and again after every update:
-
-```
-npm run build:ui
-```
+People in `EDGE_ADMINS` (Google e-mail addresses or account IDs such as `sub:1234567890`, separated by commas) open `http://localhost:8080/ui/`. It is in English and German, light or dark like your system, and works on a phone. Without `EDGE_ADMINS` there is no interface.
 
 ![Tools of two systems, one of them blocked](docs/images/tools.png)
 
@@ -224,7 +220,7 @@ npm ci
 npm test   # type check, then tests without SAP and Google
 ```
 
-Packages at run time: [jose](https://github.com/panva/jose) for checking tokens and [saxes](https://github.com/lddubeau/saxes) for the XML of OData services. The interface is built with [OpenUI5](https://openui5.org) (Apache 2.0), which the build downloads. No other SAP software is needed.
+Packages at run time: [jose](https://github.com/panva/jose) for checking tokens and [saxes](https://github.com/lddubeau/saxes) for the XML of OData services. The interface is plain HTML, CSS and JavaScript in `ui/`, without a framework, a build step or files from elsewhere. It looks similar to SAP Fiori, but contains no UI5 and nothing else from SAP.
 
 ## License
 
