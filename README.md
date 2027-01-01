@@ -8,10 +8,10 @@ MCP server in front of SAP, for your own computer or network. People sign in wit
 | --- | --- |
 | sign-in with OAuth, as MCP clients expect it | hold SAP passwords or a technical user |
 | pass calls on with the ID token of the person | grant authorizations |
-| limit calls per person | change messages, except for blocked tools in the list |
+| limit calls per person | change messages, except for blocked tools and the alias of a system |
 | block tools | add tools |
 | write its own log | log returned data |
-| switch everything off with one file | serve several systems or access points, this comes later |
+| switch everything off with one file | keep business data |
 
 ## How the sign-in works
 
@@ -55,6 +55,24 @@ In Docker the certificate has to be mounted into the container, and `localhost` 
 claude mcp add --transport http abap http://localhost:8080/mcp
 ```
 
+## Several SAP systems
+
+One edge can connect several systems or access points. Clients see one MCP server with the tools of all of them. Write them into a file `systems.json` and enter it as `EDGE_SYSTEMS_FILE`, instead of the `SAP_` settings:
+
+```json
+[
+  { "alias": "EWM", "description": "Extended Warehouse Management, plant Hamburg", "url": "https://ewm.example.com/sap/bc/http/sap/zaib_mcp/logistics" },
+  { "alias": "ERP", "description": "S/4HANA, purchasing and finance", "url": "https://erp.example.com/sap/bc/http/sap/zaib_mcp/logistics", "certFile": "erp.pem" }
+]
+```
+
+- **Alias:** the system ID or any other name of up to 16 letters, digits and hyphens. It stands in front of every tool name. Two systems can offer the same toolset: `EWM_post_goods_receipt` and `ERP_post_goods_receipt` are different tools.
+- **Description:** stands in front of every tool description, so that the model knows which system it is about. Write what the system is for, not only its name.
+- Everyone signs in once. Every system needs the same client ID in `SOIDC` and the mapping of the person.
+- If a system does not answer within 10 seconds, its tools are missing from the list. The others keep working.
+
+Whoever can change this file decides where the sign-in of every person is sent. Protect it like a password. A change needs a restart.
+
 ## Web interface
 
 People in `EDGE_ADMINS` (Google e-mail addresses, separated by commas) open `http://localhost:8080/ui/`. It is in English and German and looks like an SAP Fiori app. Without `EDGE_ADMINS` there is no interface. Docker builds it with the image. With Node.js run this once, and again after every update:
@@ -66,7 +84,7 @@ npm run build:ui
 | Tab | Content |
 | --- | --- |
 | Tools | The tools that your own SAP user may use. **Block** takes a tool away from everyone who comes through this edge: it disappears from the list, and calls are refused at once |
-| Access points | The access point of this edge with its settings |
+| Access points | The connected systems and access points with their settings |
 | Log | The log of the edge, up to 31 days |
 
 Blocks are in `data/blocked-tools.json`. They only apply at the edge, not to people who call SAP directly.

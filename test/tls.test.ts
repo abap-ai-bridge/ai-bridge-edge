@@ -28,7 +28,7 @@ test("a private certificate is accepted only if it was given, the token is not s
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.close(); server.closeAllConnections(); });
   const SAP_URL = `https://localhost:${(server.address() as AddressInfo).port}/sap`;
-  const send = (SAP_CERT_FILE?: string) => new SapSystem(readConfig({ ...base, SAP_URL, SAP_CERT_FILE })).send({}, Buffer.from("{}"), "token");
+  const send = (SAP_CERT_FILE?: string) => new SapSystem(readConfig({ ...base, SAP_URL, SAP_CERT_FILE }).systems[0]!, 5_000).send({}, Buffer.from("{}"), "token");
   await assert.rejects(send());
   await assert.rejects(send(other.cert));
   assert.deepEqual(seen, []);

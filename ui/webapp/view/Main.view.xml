@@ -98,7 +98,8 @@
                 <Table id="accessTable" items="{/access}" noDataText="{i18n>noData}" autoPopinMode="true" hiddenInPopin="Low" contextualWidth="Auto">
                   <headerToolbar><OverflowToolbar><Title text="{parts: ['i18n>accessTitle', 'view>/accessCount'], formatter: 'format.text'}" level="H2"/></OverflowToolbar></headerToolbar>
                   <columns>
-                    <Column importance="High"><Text text="{i18n>name}"/></Column>
+                    <Column importance="High"><Text text="{i18n>alias}"/></Column>
+                    <Column importance="Medium"><Text text="{i18n>name}"/></Column>
                     <Column importance="High"><Text text="{i18n>address}"/></Column>
                     <Column importance="Medium"><Text text="{i18n>system}"/></Column>
                     <Column importance="Low"><Text text="{i18n>people}"/></Column>
@@ -107,7 +108,8 @@
                   </columns>
                   <items>
                     <ColumnListItem>
-                      <ObjectIdentifier title="{name}"/>
+                      <ObjectIdentifier title="{= ${alias} || '–' }" text="{description}"/>
+                      <Text text="{name}"/>
                       <Text text="{address}"/>
                       <VBox><Text text="{system}"/><Text text="{i18n>client} {client}" visible="{= !!${client} }"/></VBox>
                       <Text text="{parts: ['people', 'i18n>peopleList', 'i18n>peopleAll'], formatter: 'format.people'}"/>

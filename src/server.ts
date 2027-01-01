@@ -2,11 +2,11 @@ import { existsSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { Blocks, isToolName } from "./blocks.ts";
+import { Bridge, errorBody } from "./bridge.ts";
 import { isLoopback, type Config } from "./config.ts";
-import { json, person, readBody, readText, TooLarge } from "./http.ts";
-import { hasDuplicateNames, isObject } from "./json.ts";
+import { json, person, readBody, TooLarge } from "./http.ts";
+import { hasDuplicateNames, isObject, parseExact } from "./json.ts";
 import { Limiter } from "./limiter.ts";
 import { EdgeLog, type LogEntry } from "./log.ts";
 import { AuthorizationServer, OAuthError } from "./oauth.ts";
@@ -17,18 +17,17 @@ import { randomToken } from "./store.ts";
 import { UserInterface } from "./ui.ts";
 
 const maxMcpBody = 262_144; // the same as in SAP
-const maxToolList = 10_000_000;
 const maxFormBody = 16_384;
 
-type Call = { id?: string | number; method: string; tool?: string; arguments?: unknown };
+type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown };
 
 export function createEdge(config: Config): Server {
   const oauth = new AuthorizationServer(config, new IdentityProvider(config));
-  const sap = new SapSystem(config);
+  const bridge = new Bridge(config.systems.map((system) => new SapSystem(system, config.sapTimeoutMs)));
   const limiter = new Limiter(config.callsPerMinute);
   const log = new EdgeLog(config.dataDir, config.logDays);
   const blocks = new Blocks(config.dataDir);
-  const ui = config.admins.length ? new UserInterface({ config, oauth, sap, log, blocks }) : undefined;
+  const ui = config.admins.length ? new UserInterface({ config, oauth, bridge, log, blocks }) : undefined;
   const stopFile = join(config.dataDir, "STOP");
   const secure = config.url.startsWith("https:");
   const cookieName = secure ? "__Host-edge-sign-in" : "edge-sign-in";
@@ -174,50 +173,34 @@ export function createEdge(config: Config): Server {
       return rpcError(response, 429, call.id, -32000, `Too many calls, try again in ${wait} seconds`);
     }
 
+    const nameHeader = request.headers["mcp-name"];
+    if (call.tool !== undefined && nameHeader !== undefined && nameHeader !== call.tool)
+      return rpcError(response, 400, call.id, -32020, "Header mismatch: Mcp-Name does not match the body");
     if (call.method === "tools/call" && (!isToolName(call.tool) || blocks.get(call.tool))) {
       write({ outcome: "refused", reason: isToolName(call.tool) ? "blocked" : "no valid tool name", status: 200 });
       return rpcError(response, 200, call.id, -32602, isToolName(call.tool) ? `The tool ${call.tool} is blocked at the edge` : "Invalid tool name");
     }
 
-    let answer: IncomingMessage;
+    let idToken: string;
     try {
-      answer = await sap.send(request.headers, body, await oauth.idToken(session));
+      idToken = await oauth.idToken(session);
     } catch (error) {
       if (error instanceof SignInExpired) {
         write({ outcome: "refused", reason: "sign-in expired", status: 401 });
         return signInNeeded(response, true);
       }
-      console.error("Call failed:", (error as Error).message);
-      write({ outcome: "error", reason: "not reachable", status: 502 });
-      return rpcError(response, 502, call.id, -32000, "The SAP system or the identity provider is not reachable");
+      console.error("Renewal failed:", (error as Error).message);
+      write({ outcome: "error", reason: "identity provider not reachable", status: 502 });
+      return rpcError(response, 502, call.id, -32000, "The identity provider is not reachable");
     }
 
-    const status = answer.statusCode ?? 502;
-    const isJson = /^application\/json\b/i.test(answer.headers["content-type"] ?? "");
-    if (status === 401 || status === 403) {
-      answer.resume();
-      const reason = status === 401 ? "SAP did not accept the person" : "no authorization in SAP";
-      write({ outcome: "refused", reason, status });
-      // Not 401: a new sign-in at the edge would not help, and clients would ask for it again and again
-      return rpcError(response, 403, call.id, -32000, status === 401
-        ? "SAP did not accept this sign-in. Is the account assigned to an SAP user?"
-        : "The SAP user is not allowed to use this server");
-    }
-    if (!isJson && status !== 202) {
-      answer.resume(); // SAP answers with an HTML page if the service is missing or has failed
-      write({ outcome: "error", reason: "SAP sent no MCP answer", status });
-      return rpcError(response, 502, call.id, -32000, `SAP sent no MCP answer (HTTP ${status})`);
-    }
+    const { status, body: content, outcome, reason } = call.method === "tools/call"
+      ? await bridge.call(request.headers, call.message, idToken)
+      : await bridge.all(request.headers, call.message, idToken, (tool) => !blocks.get(tool));
+    write({ outcome, status, ...(reason === undefined ? {} : { reason }) });
     response.statusCode = status;
-    if (isJson) response.setHeader("Content-Type", "application/json; charset=utf-8");
-    try {
-      if (isJson && blocks.size && call.method === "tools/list") response.end(withoutBlocked(await readText(answer, maxToolList), blocks));
-      else await pipeline(answer, response);
-      write({ outcome: status < 400 ? "ok" : "error", status });
-    } catch {
-      write({ outcome: "error", reason: "connection lost", status });
-      response.destroy();
-    }
+    if (content !== undefined) response.setHeader("Content-Type", "application/json; charset=utf-8");
+    response.end(content);
   }
 
   function signInNeeded(response: ServerResponse, invalid: boolean): void {
@@ -237,26 +220,19 @@ export function createEdge(config: Config): Server {
   return config.tls ? createHttpsServer(config.tls, listener) : createHttpServer(listener);
 }
 
-function withoutBlocked(content: string, blocks: Blocks): string {
-  const message: unknown = JSON.parse(content);
-  if (!isObject(message) || !isObject(message.result) || !Array.isArray(message.result.tools)) return content;
-  const tools = message.result.tools.filter((tool) => !isObject(tool) || typeof tool.name !== "string" || !blocks.get(tool.name));
-  return JSON.stringify({ ...message, result: { ...message.result, tools } });
-}
-
-/** Only what the log needs. SAP checks the message itself. */
+/** Only what the edge needs. SAP checks the message itself. */
 function readCall(body: Buffer): Call | undefined {
   const text = body.toString("utf8");
-  let message: unknown;
-  try {
-    message = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
+  const message = parseExact(text);
   if (!isObject(message) || typeof message.method !== "string" || hasDuplicateNames(text)) return undefined;
   const { id, method, params } = message;
-  const call: Call = { method: method.slice(0, 100) };
-  if (typeof id === "string" || typeof id === "number") call.id = id;
+  const call: Call = { message, method: method.slice(0, 100) };
+  if (typeof id === "string") call.id = id;
+  else if (id !== undefined) {
+    const number = Number(JSON.stringify(id));
+    if (!Number.isSafeInteger(number)) return undefined;
+    call.id = number;
+  }
   if (method === "tools/call" && isObject(params)) {
     call.tool = typeof params.name === "string" ? params.name.slice(0, 200) : "";
     call.arguments = params.arguments;
@@ -283,5 +259,7 @@ function redirect(response: ServerResponse, location: string): void {
 }
 
 function rpcError(response: ServerResponse, status: number, id: string | number | undefined, code: number, message: string): void {
-  json(response, status, { jsonrpc: "2.0", ...(id === undefined ? {} : { id }), error: { code, message } });
+  response.statusCode = status;
+  response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.end(errorBody(id, code, message));
 }

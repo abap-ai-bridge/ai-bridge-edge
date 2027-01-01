@@ -1,7 +1,19 @@
 import { readFileSync } from "node:fs";
+import { isObject } from "./json.ts";
 
 /** An MCP client that may ask for a sign-in. Its ID is the address of its published metadata. */
 export type Client = { id: string; name: string; redirectUris: string[] };
+
+/** One access point of the ABAP AI Bridge in one SAP system */
+export type SystemConfig = {
+  /** In front of every tool name, empty: the only system, names stay as they are */
+  alias: string;
+  /** What the system is for, people and models read it */
+  description: string;
+  url: URL;
+  /** Certificate of the SAP system or of its issuer, for systems with a private certificate */
+  cert?: string;
+};
 
 export type Config = {
   /** Address of the edge as clients see it, without a slash at the end */
@@ -12,9 +24,7 @@ export type Config = {
   issuer: string;
   clientId: string;
   clientSecret: string;
-  sapUrl: URL;
-  /** Certificate of the SAP system or of its issuer, for systems with a private certificate */
-  sapCert?: string;
+  systems: SystemConfig[];
   sapTimeoutMs: number;
   /** E-mail addresses that may sign in, empty: everyone whom SAP accepts */
   people: string[];
@@ -75,6 +85,24 @@ export function readConfig(env: Env): Config {
   const log = env.EDGE_LOG?.trim() || "short";
   if (log !== "short" && log !== "full") throw new Error("EDGE_LOG must be short or full");
 
+  const list = file("EDGE_SYSTEMS_FILE");
+  if (list && env.SAP_URL?.trim()) throw new Error("Use either SAP_URL or EDGE_SYSTEMS_FILE");
+  const systems = (list ? readList(list, "EDGE_SYSTEMS_FILE") : [{
+    alias: env.SAP_ALIAS?.trim(), description: env.SAP_DESCRIPTION?.trim(), url: required("SAP_URL"), certFile: env.SAP_CERT_FILE?.trim(),
+  }]).map((entry, index, { length }): SystemConfig => {
+    const where = list ? `EDGE_SYSTEMS_FILE, system ${index + 1}` : "SAP_URL";
+    const { alias, description, url, certFile } = entry;
+    for (const value of [alias, description, url, certFile]) if (value !== undefined && typeof value !== "string") throw new Error(`${where}: only texts are allowed`);
+    if (alias && !/^[A-Za-z][A-Za-z0-9-]{0,15}$/.test(alias as string)) throw new Error(`${where}: an alias has up to 16 letters, digits or hyphens and starts with a letter`);
+    if (!alias && length > 1) throw new Error(`${where}: with several systems everyone needs an alias`);
+    return {
+      alias: (alias as string) || "", description: (description as string) || "", url: address(where, (url as string) || ""),
+      ...(certFile ? { cert: readFileSync(certFile as string, "utf8") } : {}),
+    };
+  });
+  if (!systems.length) throw new Error("EDGE_SYSTEMS_FILE is empty");
+  if (new Set(systems.map(({ alias }) => alias.toLowerCase())).size < systems.length) throw new Error("EDGE_SYSTEMS_FILE: every alias must be different");
+
   const secret = file("OIDC_CLIENT_SECRET_FILE")?.toString("utf8").trim();
   return {
     url: own.origin,
@@ -84,8 +112,7 @@ export function readConfig(env: Env): Config {
     issuer,
     clientId: required("OIDC_CLIENT_ID"),
     clientSecret: secret || required("OIDC_CLIENT_SECRET"),
-    sapUrl: address("SAP_URL", required("SAP_URL")),
-    ...(env.SAP_CERT_FILE?.trim() ? { sapCert: readFileSync(env.SAP_CERT_FILE.trim(), "utf8") } : {}),
+    systems,
     sapTimeoutMs: number("SAP_TIMEOUT_SECONDS", 60, 600) * 1000,
     people: addresses("EDGE_PEOPLE"),
     admins: addresses("EDGE_ADMINS"),
@@ -98,13 +125,17 @@ export function readConfig(env: Env): Config {
   };
 }
 
+function readList(content: Buffer, name: string): Record<string, unknown>[] {
+  const list: unknown = JSON.parse(content.toString("utf8"));
+  if (!Array.isArray(list) || !list.every(isObject)) throw new Error(`${name} must contain a list of objects`);
+  return list;
+}
+
 function readClients(content: Buffer | undefined): Client[] {
   if (!content) return [];
-  const list: unknown = JSON.parse(content.toString("utf8"));
-  if (!Array.isArray(list)) throw new Error("EDGE_CLIENTS_FILE must contain a list");
-  return list.map((entry: Partial<Client> | null) => {
-    const uris = entry?.redirectUris;
-    if (!entry || typeof entry.id !== "string" || !entry.id || typeof entry.name !== "string" || !entry.name
+  return readList(content, "EDGE_CLIENTS_FILE").map((entry) => {
+    const uris = entry.redirectUris;
+    if (typeof entry.id !== "string" || !entry.id || typeof entry.name !== "string" || !entry.name
       || !Array.isArray(uris) || !uris.length || !uris.every((uri) => typeof uri === "string" && URL.canParse(uri)))
       throw new Error("EDGE_CLIENTS_FILE: every entry needs id, name and redirectUris");
     return { id: entry.id, name: entry.name, redirectUris: uris };
