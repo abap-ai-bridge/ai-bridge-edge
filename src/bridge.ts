@@ -126,7 +126,8 @@ export class Bridge {
       const error = { code: -32022, message: "Unsupported protocol version", data: { supported: versions, requested: asked } };
       return { status: 400, outcome: "error", reason: "unsupported version", body: JSON.stringify({ jsonrpc: "2.0", id: message.id, error }) };
     }
-    const result = results[String(message.method)];
+    const method = String(message.method);
+    const result = Object.hasOwn(results, method) ? results[method] : undefined;
     if (!result) return { status: 404, outcome: "error", reason: "unknown method", body: errorBody(message.id, -32601, "Method not found") };
     const modern = asked === undefined ? {} : { resultType: "complete", _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } };
     return { status: 200, outcome: "ok", body: JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { ...modern, ...result } }) };

@@ -50,7 +50,8 @@ export class IdentityProvider {
     if (!identity.refreshToken) throw new SignInExpired("no refresh token");
     const fresh = await this.#tokens({ grant_type: "refresh_token", refresh_token: identity.refreshToken });
     if (fresh.subject !== identity.subject) throw new SignInExpired("another person came back");
-    return { ...fresh, refreshToken: fresh.refreshToken ?? identity.refreshToken };
+    // Some providers leave the address out here. The account is the same, so the address of the sign-in stays.
+    return { ...fresh, email: fresh.email || identity.email, refreshToken: fresh.refreshToken ?? identity.refreshToken };
   }
 
   async #tokens(parameters: Record<string, string>, nonce?: string): Promise<Identity> {

@@ -49,7 +49,7 @@ export function createEdge(config: Config): Server {
 
     if (route === "GET /health") return json(response, stopped ? 503 : 200, { status: stopped ? "stopped" : "ok" });
     if (stopped) {
-      if (url.pathname === "/mcp") log.write({ event: "call", outcome: "refused", reason: "stopped" });
+      if (url.pathname === "/mcp" && limiter.isNews("")) log.write({ event: "call", outcome: "refused", reason: "stopped" });
       return json(response, 503, { error: "stopped", error_description: "The edge is switched off by its operator" });
     }
     if (url.pathname === "/mcp") return mcp(request, response);
@@ -179,7 +179,7 @@ export function createEdge(config: Config): Server {
 
     const wait = limiter.take(session.identity.subject);
     if (wait) {
-      write({ outcome: "refused", reason: "limit", status: 429 });
+      if (limiter.isNews(session.identity.subject)) write({ outcome: "refused", reason: "limit", status: 429 }, { known: false });
       response.setHeader("Retry-After", wait);
       return rpcError(response, 429, call.id, -32000, `Too many calls, try again in ${wait} seconds`);
     }
@@ -191,7 +191,7 @@ export function createEdge(config: Config): Server {
       if (!isToolName(tool)) return "no valid tool name";
       if (blocks.get(tool)) return "blocked";
       if (odata.owns(tool)) return rules.grants(person(session.identity), tool) ? undefined : "no rule allows it for the person";
-      return rules.allows(person(session.identity), tool) ? undefined : "not in the rules of the person";
+      return rules.allows(person(session.identity), tool, session.identity.email !== "") ? undefined : "not in the rules of the person";
     };
     const refused = call.method === "tools/call" ? refusal(call.tool) : undefined;
     if (refused) {

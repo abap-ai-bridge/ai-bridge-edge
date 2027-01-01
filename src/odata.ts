@@ -188,7 +188,7 @@ export class ODataServices {
     if (filter !== undefined) {
       if (typeof filter !== "string" || filter.length > 4_000) throw new Refused("filter must be a text");
       // A path leads to data of other entities, which are perhaps not switched on
-      if (filter.replace(/'(?:[^']|'')*'/g, "").includes("/")) throw new Refused("filter can only use the fields of this entity");
+      if (filter.replace(/'(?:[^']|'')*'/g, "").match(/[/%]/)) throw new Refused("filter can only use the fields of this entity");
       query.$filter = filter;
     }
     if (orderby !== undefined) {
@@ -251,7 +251,7 @@ function describe({ prefix, system, config }: Service, entity: Entity, operation
   const inputs: Record<Operation, [Record<string, object>, string[]]> = {
     read: [{
       key: { ...key, description: "Reads exactly one row" },
-      filter: { type: "string", description: `OData ${version === 4 ? "V4" : "V2"} filter, for example: ${names[0]} eq ${literal(entity.properties[0]!, version, sample(entity.properties[0]!))}` },
+      filter: { type: "string", description: `OData ${version === 4 ? "V4" : "V2"} filter${example(entity.properties, version)}` },
       select: { type: "array", items: { type: "string", enum: names }, description: "Fields to return, initially all" },
       orderby: { type: "string", description: "For example: Field desc" },
       top: { type: "integer", minimum: 1, maximum: maxRows, default: 20 }, skip: { type: "integer", minimum: 0, default: 0 },
@@ -282,6 +282,12 @@ function schema({ type, maxLength, label }: Property): object {
   return { type: "string", ...(maxLength ? { maxLength } : {}), ...title, ...(format ? { examples: [format] } : {}) };
 }
 
+/** For the description, a type that has no literal gives none */
+function example(properties: Property[], version: 2 | 4): string {
+  const property = properties.find(({ type }) => type === "String") ?? properties.find(({ type }) => patterns[type] !== undefined || integers.includes(type) || decimals.includes(type));
+  return property ? `, for example: ${property.name} eq ${literal(property, version, sample(property))}` : "";
+}
+
 const sample = ({ type }: Property): unknown => type === "Boolean" ? true : integers.includes(type) ? 1 : decimals.includes(type) ? "1" : type === "Guid" ? "00000000-0000-0000-0000-000000000000"
   : type === "Date" ? "2027-01-31" : type === "DateTime" ? "2027-01-31T00:00:00" : type === "DateTimeOffset" ? "2027-01-31T12:00:00Z" : type === "TimeOfDay" ? "12:30:00" : type === "Time" ? "PT12H30M00S" : "X";
 
@@ -310,8 +316,11 @@ function literal(property: Property, version: 2 | 4, value: unknown): string {
   const checked = String(check(property, value));
   const quoted = `'${checked.replaceAll("'", "''")}'`;
   if (property.type === "String") return quoted;
+  // Without quotes only values of a known form, anything else could change the address
+  const isSafe = property.type === "Boolean" || integers.includes(property.type) || decimals.includes(property.type) || patterns[property.type] !== undefined;
+  if (!isSafe) throw new Refused(`${property.name} cannot be used as a key, the type ${property.type} is not supported`);
   if (version === 4) return checked;
-  const prefix = { Guid: "guid", DateTime: "datetime", DateTimeOffset: "datetimeoffset", Time: "time", Binary: "binary" }[property.type];
+  const prefix = { Guid: "guid", DateTime: "datetime", DateTimeOffset: "datetimeoffset", Time: "time" }[property.type];
   if (prefix) return prefix + quoted;
   return checked + ({ Decimal: "M", Int64: "L", Double: "d", Single: "f" }[property.type] ?? "");
 }

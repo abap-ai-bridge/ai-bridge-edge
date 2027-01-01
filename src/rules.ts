@@ -57,9 +57,14 @@ export class Rules {
     return rule;
   }
 
-  allows(person: string, tool: string): boolean {
+  /**
+   * hasEmail false: the provider did not confirm an address. Rules name addresses, so nobody knows whether one of
+   * them is meant for this person. Then only a rule that names the ID of the account helps.
+   */
+  allows(person: string, tool: string, hasEmail = true): boolean {
     const own = this.#rules.filter(({ people }) => people.includes(person.toLowerCase()));
-    return !own.length || own.some(({ tools }) => tools.includes(tool) || tools.includes(`${tool.slice(0, tool.indexOf("_"))}_*`));
+    if (!own.length) return hasEmail || !this.#rules.length;
+    return own.some(({ tools }) => tools.includes(tool) || tools.includes(`${tool.slice(0, tool.indexOf("_"))}_*`));
   }
 
   /** For tools that are not free without a rule. They must be named, a star is not enough. */

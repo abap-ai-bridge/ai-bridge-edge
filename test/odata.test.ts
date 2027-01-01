@@ -140,7 +140,7 @@ test("the web interface shows all entities, and only its own page can switch the
   const show = async () => (await (await get("/ui/api/odata?fresh", { cookie })).json()) as { entities: Record<string, unknown>[]; problems: string[] };
   await turn("Stock", true, true);
   assert.deepEqual((await show()).entities.map(({ service, entity, version, writable, read, write }) => [service, entity, version, writable, read, write]), [
-    ["ERP/stock", "Stock", "V2", true, true, true], ["ERP/orders", "Order", "V4", true, false, false], ["ERP/orders", "Draft", "V4", false, false, false]]);
+    ["ERP/stock", "Stock", "V2", true, true, true], ["ERP/orders", "Odd", "V4", true, false, false], ["ERP/orders", "Order", "V4", true, false, false], ["ERP/orders", "Draft", "V4", false, false, false]]);
   const body = { entities: [{ service: "ERP/orders", entity: "Order" }], read: true, write: true };
   assert.equal((await wish(cookie, "odata", body, { origin: "https://evil.example" })).status, 403);
   assert.equal((await wish("", "odata", body)).status, 401);
