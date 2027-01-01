@@ -163,6 +163,6 @@ test("damaged metadata and wrong settings are refused", () => {
     return readConfig({ EDGE_URL: "http://localhost:8080", OIDC_CLIENT_ID: "a", OIDC_CLIENT_SECRET: "b", EDGE_SYSTEMS_FILE: file }).systems[0]!;
   };
   assert.equal(read([{ name: "stock", url: "https://erp.example.com/stock" }]).services[0]!.name, "stock");
-  for (const wrong of [undefined, [], [{ name: "a_b", url: "https://x.example" }], [{ name: "a", url: "http://x.example" }], [{ name: "a", url: "https://x.example" }, { name: "A", url: "https://x.example" }]])
+  for (const wrong of [undefined, [], [{ name: "a_b", url: "https://x.example" }], [{ name: "a", url: "http://x.example" }], [{ name: "a", url: "https://x.example", confirm: "yes" }], [{ name: "a", url: "https://x.example" }, { name: "A", url: "https://x.example" }]])
     assert.throws(() => read(wrong), JSON.stringify(wrong));
 });

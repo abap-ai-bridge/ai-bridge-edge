@@ -6,6 +6,7 @@ import { readMetadata, type Entity, type Metadata, type Property } from "./edmx.
 import { readJson, writeJson } from "./files.ts";
 import { readText } from "./http.ts";
 import { isObject, parseExact } from "./json.ts";
+import { actionOf, canAsk, Questions } from "./questions.ts";
 import type { SapSystem } from "./sap.ts";
 
 export type Switch = { read: boolean; write: boolean };
@@ -14,6 +15,8 @@ type Service = { system: SapSystem; config: ServiceConfig; id: string; prefix: s
 type Target = { service: Service; entity: string; operation: Operation };
 type Reply = { status: number; headers: IncomingHttpHeaders; text: string };
 type Values = Record<string, unknown>;
+/** A checked change: the resource at the service and the content for SAP */
+type Change = { resource: string; body: string | undefined; etag: string | undefined };
 
 const operations: Operation[] = ["read", "create", "update", "delete"];
 const metadataMs = 10 * 60_000;
@@ -21,6 +24,7 @@ const metadataTimeoutMs = 20_000; // SAP can take a while to build them for the 
 const maxAnswer = 5_000_000;
 const maxText = 400_000;
 const maxRows = 200;
+const maxQuestion = 3_500; // clients cut longer texts
 
 /** A wish that cannot be fulfilled, the model reads the text and can correct itself */
 class Refused extends Error {}
@@ -33,6 +37,7 @@ export class ODataServices {
   readonly #services: Service[];
   readonly #file: string;
   readonly #metadata = new Map<string, { loaded: number; value: Promise<Metadata> }>();
+  readonly #questions = new Questions();
   #switches: Record<string, Switch> = {};
 
   constructor(systems: { system: SapSystem; services: ServiceConfig[] }[], dataDir: string) {
@@ -93,7 +98,11 @@ export class ODataServices {
     return { tools: lists.flat(), problems };
   }
 
-  async call(message: Values, tool: string, idToken: string): Promise<Answer> {
+  /**
+   * @param person the account, an answer only counts for the one who was asked
+   * @param beforeChange runs right before SAP gets a change, false stops it
+   */
+  async call(message: Values, tool: string, idToken: string, person: string, beforeChange: () => boolean): Promise<Answer> {
     const { service, entity: name, operation } = this.#find(tool)!;
     // A call without an ID gets no answer, so nobody would learn whether a change was saved
     if (message.id === undefined) return { status: 202, outcome: "refused", reason: "call without an ID" };
@@ -110,7 +119,27 @@ export class ODataServices {
         return { status: 200, outcome: "refused", reason: "not switched on", body: errorBody(message.id, -32602, "Unknown tool") };
       const args = params.arguments ?? {};
       if (!isObject(args)) throw new Refused("arguments must be an object");
-      const content = operation === "read" ? await this.#read(service, entity, version, args, idToken) : await this.#write(service, entity, version, operation, args, idToken);
+      let content: Values;
+      if (operation === "read") content = await this.#read(service, entity, version, args, idToken);
+      else {
+        const change = prepare(entity, version, operation, args);
+        const { confirm } = service.config;
+        if (confirm === "always" && !canAsk(params)) throw new Refused("Nothing was changed. A person must confirm this tool, and this client cannot ask.");
+        if (confirm !== "never" && canAsk(params)) {
+          const text = question(service, entity, operation, args);
+          const subject = [person, tool, JSON.stringify(args)];
+          const action = actionOf(params);
+          const isKnown = this.#questions.take(params, subject, text);
+          if (action === "decline" || action === "cancel") {
+            const shown = action === "decline" ? "Nothing was changed, the person declined. Do not try again unless the person asks for it." : "Nothing was changed, the person did not answer the question.";
+            return answer({ content: [{ type: "text", text: shown }], isError: true }, "refused", "the person did not agree");
+          }
+          // Too late, used already or for another call: ask again
+          if (action !== "accept" || !isKnown) return answer({ resultType: "input_required", ...this.#questions.ask(subject, text) }, "question");
+        }
+        if (!beforeChange()) return { status: 503, outcome: "error", reason: "log not writable", body: errorBody(message.id, -32000, "Nothing was changed: the log of the edge is not writable") };
+        content = await this.#write(service, entity, version, operation, change, idToken);
+      }
       const text = JSON.stringify(content);
       if (text.length > maxText && operation !== "read") return answer({ content: [{ type: "text", text: '{"done":true}' }], structuredContent: { done: true }, isError: false }, "ok");
       if (text.length > maxText) throw new Refused("The answer is too long. Ask for fewer rows or fewer fields with select.");
@@ -221,26 +250,18 @@ export class ODataServices {
     return { rows: rows.slice(0, limit).map((row) => clean(row as Values, entity)), more: rows.length >= limit };
   }
 
-  async #write(service: Service, entity: Entity, version: 2 | 4, operation: Operation, args: Values, idToken: string): Promise<Values> {
-    const { key, data, etag, ...rest } = args;
-    if (Object.keys(rest).length) throw new Refused(`Unknown argument: ${Object.keys(rest)[0]}`);
-    if (operation === "create" && (key !== undefined || etag !== undefined)) throw new Refused("create needs only data, the key is part of it");
-    if (operation === "delete" && data !== undefined) throw new Refused("delete needs only key and etag");
-    const target = operation === "create" ? encodeURIComponent(entity.name) : path(entity, version, key);
-    const body = operation === "delete" ? undefined : JSON.stringify(toSap(entity, version, data, operation));
-    if (etag !== undefined && (typeof etag !== "string" || !/^(W\/)?"[^"\r\n]*"$/.test(etag))) throw new Refused("etag must be the @etag of a row that you have read");
-
+  async #write(service: Service, entity: Entity, version: 2 | 4, operation: Operation, { resource, body, etag }: Change, idToken: string): Promise<Values> {
     // SAP accepts a change only with a token that belongs to the same session
     const start = await this.#fetch(service, "", idToken, { headers: { accept: "application/json", "x-csrf-token": "Fetch" } });
     if (start.status >= 400) content(start, version);
     const cookie = (start.headers["set-cookie"] ?? []).map((entry) => entry.split(";")[0]).join("; ");
-    const reply = await this.#fetch(service, target, idToken, {
+    const reply = await this.#fetch(service, resource, idToken, {
       method: { create: "POST", update: "PATCH", delete: "DELETE", read: "GET" }[operation], body,
       headers: {
         accept: version === 4 ? "application/json;IEEE754Compatible=true" : "application/json",
         ...(body === undefined ? {} : { "content-type": version === 4 ? "application/json;IEEE754Compatible=true" : "application/json" }),
         ...(typeof start.headers["x-csrf-token"] === "string" ? { "x-csrf-token": start.headers["x-csrf-token"] } : {}),
-        ...(cookie ? { cookie } : {}), ...(etag === undefined ? {} : { "if-match": etag as string }),
+        ...(cookie ? { cookie } : {}), ...(etag === undefined ? {} : { "if-match": etag }),
       },
     });
     if (reply.status === 428) throw new Refused("Nothing was changed. Read the row first and send its @etag as etag.");
@@ -264,6 +285,32 @@ export class ODataServices {
     const response = await service.system.request(url, { method: options.method ?? "GET", headers: { ...options.headers, authorization: `Bearer ${idToken}` }, body: options.body, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
     return { status: response.statusCode ?? 502, headers: response.headers, text: await readText(response, maxAnswer) };
   }
+}
+
+/** Checks the input before anybody is asked or SAP gets a change */
+function prepare(entity: Entity, version: 2 | 4, operation: Operation, args: Values): Change {
+  const { key, data, etag, ...rest } = args;
+  if (Object.keys(rest).length) throw new Refused(`Unknown argument: ${Object.keys(rest)[0]}`);
+  if (operation === "create" && (key !== undefined || etag !== undefined)) throw new Refused("create needs only data, the key is part of it");
+  if (operation === "delete" && data !== undefined) throw new Refused("delete needs only key and etag");
+  const resource = operation === "create" ? encodeURIComponent(entity.name) : path(entity, version, key);
+  const body = operation === "delete" ? undefined : JSON.stringify(toSap(entity, version, data, operation));
+  if (etag !== undefined && (typeof etag !== "string" || !/^(W\/)?"[^"\r\n]*"$/.test(etag))) throw new Refused("etag must be the @etag of a row that you have read");
+  return { resource, body, etag };
+}
+
+/** One plain paragraph, clients show no line breaks */
+function question({ system, config }: Service, entity: Entity, operation: Operation, { key, data }: Values): string {
+  const list = (values: unknown): string => Object.entries(isObject(values) ? values : {}).map(([name, value]) => {
+    const label = entity.properties.find((property) => property.name === name)?.label;
+    return `${label && label !== name ? `${label} (${name})` : name} = ${JSON.stringify(value)}`;
+  }).join(", ");
+  const verb = { read: "Read", create: "Create one row in", update: "Change one row in", delete: "Delete one row from" }[operation];
+  const text = [`${verb} ${entity.name}${config.description ? ` (${config.description})` : ""}${system.alias ? ` in ${system.label}` : ""}?`,
+    ...(key === undefined ? [] : [`Key: ${list(key)}.`]), ...(data === undefined ? [] : [`${operation === "update" ? "New values" : "Values"}: ${list(data)}.`])].join(" ");
+  // Nobody can agree to something that is cut off
+  if (text.length > maxQuestion) throw new Refused("Nothing was changed. The input is too long for a question to the person, split the change.");
+  return text;
 }
 
 function describe({ prefix, system, config }: Service, entity: Entity, operation: Operation, version: 2 | 4): Tool {

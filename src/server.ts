@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ const methods = ["initialize", "server/discover", "ping", "tools/list", "tools/c
 const maxFormBody = 16_384;
 const openPerMinute = 120; // requests without a sign-in, per address
 
-type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown };
+type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown; trace?: string };
 
 export function createEdge(config: Config): Server {
   const people = new People(config.dataDir);
@@ -203,7 +204,7 @@ export function createEdge(config: Config): Server {
         event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
         ...(call.tool === undefined ? {} : { tool: call.tool }),
         ...(level === "full" && call.arguments !== undefined ? { arguments: shorten(call.arguments) } : {}),
-        ms: Date.now() - started,
+        ...(call.trace === undefined ? {} : { trace: call.trace }), ms: Date.now() - started,
       });
     };
 
@@ -247,12 +248,11 @@ export function createEdge(config: Config): Server {
     }
 
     // SAP does not log what comes through a service, so there must be no change without a trace here
-    if (call.id !== undefined && call.tool !== undefined && odata.writes(call.tool) && !write({ outcome: "started" }))
-      return rpcError(response, 503, call.id, -32000, "Nothing was changed: the log of the edge is not writable");
+    const beforeChange = (): boolean => write({ outcome: "started" });
 
     const allowed = (tool: string): boolean => !refusal(tool);
     const answer = async (): Promise<Answer> => {
-      if (call.method === "tools/call") return odata.owns(call.tool!) ? odata.call(call.message, call.tool!, idToken) : bridge.call(request.headers, call.message, idToken);
+      if (call.method === "tools/call") return odata.owns(call.tool!) ? odata.call(call.message, call.tool!, idToken, session.identity.subject, beforeChange) : bridge.call(request.headers, call.message, idToken);
       const more = !odata.any ? undefined : call.method === "tools/list" ? await odata.list(idToken, allowed) : { tools: [], problems: [] };
       return bridge.all(request.headers, call.message, idToken, (tool) => !odata.owns(tool) && allowed(tool), more);
     };
@@ -296,6 +296,9 @@ function shorten(value: unknown): unknown {
   return text.length > maxLoggedArguments ? `${text.slice(0, maxLoggedArguments)}… (${text.length} characters)` : value;
 }
 
+/** W3C Trace Context, neither ID may be zero */
+const isTrace = /^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$/;
+
 /** Only what the edge needs. SAP checks the message itself. */
 function readCall(body: Buffer): Call | undefined {
   const text = body.toString("utf8");
@@ -312,6 +315,10 @@ function readCall(body: Buffer): Call | undefined {
   if (method === "tools/call" && isObject(params)) {
     call.tool = typeof params.name === "string" ? params.name.slice(0, 200) : "";
     call.arguments = params.arguments;
+    // One ID for the log here and the audit in SAP. The one of the client, if it sends a valid one
+    const meta = isObject(params._meta) ? params._meta : {};
+    call.trace = typeof meta.traceparent === "string" && isTrace.test(meta.traceparent) ? meta.traceparent : `00-${randomBytes(16).toString("hex")}-${randomBytes(8).toString("hex")}-01`;
+    call.message = { ...message, params: { ...params, _meta: { ...meta, traceparent: call.trace } } };
   }
   return call;
 }

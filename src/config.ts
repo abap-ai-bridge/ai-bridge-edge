@@ -5,7 +5,8 @@ import { isObject } from "./json.ts";
 export type Client = { id: string; name: string; redirectUris: string[] };
 
 /** An OData service, V2 or V4 */
-export type ServiceConfig = { name: string; description: string; url: URL };
+/** confirm: does a person have to agree before a change? Initially only if the client can ask. */
+export type ServiceConfig = { name: string; description: string; url: URL; confirm?: "always" | "never" };
 
 /** One SAP system with an access point of the ABAP AI Bridge, OData services or both */
 export type SystemConfig = {
@@ -168,10 +169,11 @@ function readList(content: Buffer, name: string): Record<string, unknown>[] {
 function readServices(value: unknown, where: string, address: (name: string, value: string) => URL): ServiceConfig[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || !value.every(isObject)) throw new Error(`${where}: odata must be a list of objects`);
-  const services = value.map(({ name, description = "", url }): ServiceConfig => {
+  const services = value.map(({ name, description = "", url, confirm }): ServiceConfig => {
     if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(name)) throw new Error(`${where}: the name of an OData service has up to 16 letters and digits and starts with a letter`);
     if (typeof description !== "string" || typeof url !== "string") throw new Error(`${where}: the OData service ${name} needs a url`);
-    return { name, description, url: address(`${where}, ${name}`, url) };
+    if (confirm !== undefined && confirm !== "always" && confirm !== "never") throw new Error(`${where}: confirm of the OData service ${name} must be "always" or "never"`);
+    return { name, description, url: address(`${where}, ${name}`, url), ...(confirm ? { confirm } : {}) };
   });
   if (new Set(services.map(({ name }) => name.toLowerCase())).size < services.length) throw new Error(`${where}: every OData service needs another name`);
   return services;

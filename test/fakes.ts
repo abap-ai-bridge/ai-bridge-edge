@@ -54,7 +54,7 @@ export async function fakeProvider() {
 /** The bridge in SAP: remembers what arrived and answers like ZCL_AIB_MCP_PROTOCOL */
 export async function fakeSap() {
   const calls: { headers: IncomingHttpHeaders; body: string; person: string }[] = [];
-  const state: { status: number; html: boolean; delay?: number; tools?: object[] } = { status: 200, html: false };
+  const state: { status: number; html: boolean; delay?: number; tools?: object[]; call?: object } = { status: 200, html: false };
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -71,10 +71,10 @@ export async function fakeSap() {
       initialize: { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "sap", version: "1" } },
       "server/discover": { supportedVersions: ["2026-07-28", "2025-11-25"], capabilities: { tools: {} }, ttlMs: 1000, cacheScope: "private" },
       "tools/list": { tools: state.tools ?? [{ name: `orders_of_${person}`, inputSchema: { type: "object" } }], ttlMs: 1000, cacheScope: "private" },
-      "tools/call": { content: [{ type: "text", text: `secret data of ${person}` }], isError: false },
+      "tools/call": state.call ?? { content: [{ type: "text", text: `secret data of ${person}` }], isError: false },
     };
     response.writeHead(state.status, { "content-type": "application/json" })
-      .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { ...results[message.method], ...extra } }));
+      .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { ...extra, ...results[message.method] } }));
   });
   return { calls, state, server, url: `http://127.0.0.1:${await listen(server)}/sap/zaib_mcp/demo` };
 }

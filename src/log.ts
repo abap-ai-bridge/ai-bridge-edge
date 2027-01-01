@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 export type LogEntry = {
   event: "call" | "sign-in" | "block" | "unblock" | "rule-saved" | "rule-deleted" | "odata-switched";
-  /** started: a change that is about to run, the entry with its result follows */
-  outcome: "ok" | "refused" | "error" | "started";
+  /** started: a change that is about to run, the entry with its result follows. question: nothing happened yet, a person is asked first */
+  outcome: "ok" | "refused" | "error" | "started" | "question";
   reason?: string;
   person?: string;
   client?: string;
@@ -16,6 +16,8 @@ export type LogEntry = {
   read?: boolean;
   write?: boolean;
   status?: number;
+  /** As in the audit of SAP, field TRACE_ID */
+  trace?: string;
   ms?: number;
 };
 

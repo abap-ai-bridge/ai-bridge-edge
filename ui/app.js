@@ -111,7 +111,7 @@ const tabs = {
   },
   log: {
     title: "logTitle", filters: ["days", "outcome"],
-    words: (row) => [row.person, row.tool, row.method, row.reason, row.client], keeps: (row) => !filters.outcome || filters.outcome === row.outcome,
+    words: (row) => [row.person, row.tool, row.method, row.reason, row.client, row.trace], keeps: (row) => !filters.outcome || filters.outcome === row.outcome,
     open: showEntry, label: (row) => time(row.time),
     columns: [
       { head: "time", cell: (row) => time(row.time), size: "medium" },
@@ -243,7 +243,7 @@ function showEntry(entry) {
   const fields = [
     ["time", time(entry.time)], ["event", text(`event.${entry.event}`)], ["outcome", outcome(entry.outcome)], ["reason", entry.reason], ["person", entry.person],
     ["program", entry.client], ["method", entry.method], ["tool", entry.tool], ["rule", pretty(entry.rule)], ["entity", entry.entities?.join(", ")],
-    ["status", entry.entities && switched(entry)], ["httpStatus", entry.status], ["arguments", pretty(entry.arguments)],
+    ["status", entry.entities && switched(entry)], ["httpStatus", entry.status], ["trace", entry.trace], ["arguments", pretty(entry.arguments)],
   ];
   openDialog({
     title: text("details"), body: [el("dl", {}, fields.filter(([, value]) => value).map(([label, value]) => [el("dt", {}, text(label)), el("dd", {}, value)]).flat())],
@@ -257,7 +257,7 @@ function showEntry(entry) {
 const choicesOf = {
   status: [["", "all"], ["blocked", "blocked"], ["released", "released"]],
   kind: [["", "all"], ["read", "kind.read"], ["write", "kind.write"], ["destructive", "kind.destructive"]],
-  outcome: [["", "all"], ["ok", "outcome.ok"], ["refused", "outcome.refused"], ["error", "outcome.error"]],
+  outcome: [["", "all"], ["ok", "outcome.ok"], ["refused", "outcome.refused"], ["question", "outcome.question"], ["error", "outcome.error"]],
   days: [["1", "days1"], ["7", "days7"], ["31", "days31"]],
 };
 const person = el("span", { class: "person" });

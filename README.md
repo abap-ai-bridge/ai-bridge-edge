@@ -8,7 +8,7 @@ MCP server in front of SAP, for your own computer or network. People sign in wit
 | --- | --- |
 | sign-in with OAuth, as MCP clients expect it | hold SAP passwords or a technical user |
 | pass calls on with the ID token of the person | grant authorizations |
-| limit calls per person | change messages, except for blocked tools and the alias of a system |
+| limit calls per person | change messages, except for blocked tools, the alias of a system and a [trace ID](#operation) |
 | block tools, for everyone or by person | add tools on its own, only for [OData services](#odata-services) that you enter and switch on |
 | write its own log | log returned data |
 | switch everything off with one file | keep business data |
@@ -101,6 +101,7 @@ A rule also takes away everything that it does not name. If a person should keep
 | `..._read` | one row by key, or up to 200 rows with filter, selected fields and sorting |
 | `..._create`, `..._update`, `..._delete` | changes one row, only if writing is on |
 
+- **Question before a change:** the person in front of the client is asked first, if the client can do that. With `"confirm": "always"` at the service, clients that cannot ask cannot change anything, recommended for deleting. `"confirm": "never"` switches the question off. An answer is valid for ten minutes, once and only for the same call. A manipulated client can answer by itself, so this protects against mistakes of the model and not against attacks.
 - Only simple fields. No navigation to other entities, also not in a filter, no actions and functions, no files.
 - No writing for entities with drafts.
 - If the service uses ETags, a change needs the `@etag` of the row that was read. This protects the changes of others.
@@ -157,6 +158,10 @@ On `http://localhost` browsers send cookies to every port. Other programs with a
 To lock out one person, lock the SAP user or remove the mapping. `EDGE_PEOPLE` limits who can sign in, a change needs a restart.
 
 **Log:** `data/log/edge-<day>.jsonl`, one line per call and sign-in with time, person, client, tool, outcome and duration. `EDGE_LOG=full` adds the arguments, which can contain personal data. The log in SAP is separate and stays the one that counts.
+
+Every call has a `trace`, the same value as `TRACE_ID` in table `ZAIB_AUDIT`. With it you find a call of the edge in SAP and the other way round. If the client sends none, the edge creates one (W3C Trace Context).
+
+Outcome `question` means that nothing has changed yet and the person is asked first, by SAP or by the edge. If they do not agree, the next line has the outcome `refused`.
 
 A change through an OData service leaves two lines, `started` and the result. If the first cannot be written, the edge refuses the change, because this is the only log for it. In the same way nobody gets data through OData or loosens a setting without an entry. Arguments are cut after 10,000 characters, and refused requests of the same kind appear once a minute.
 
