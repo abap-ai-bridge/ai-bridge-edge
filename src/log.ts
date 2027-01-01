@@ -16,6 +16,8 @@ export type LogEntry = {
   read?: boolean;
   write?: boolean;
   status?: number;
+  /** As in the audit of SAP, field TRACE_ID */
+  trace?: string;
   ms?: number;
 };
 

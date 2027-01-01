@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ const methods = ["initialize", "server/discover", "ping", "tools/list", "tools/c
 const maxFormBody = 16_384;
 const openPerMinute = 120; // requests without a sign-in, per address
 
-type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown };
+type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown; trace?: string };
 
 export function createEdge(config: Config): Server {
   const people = new People(config.dataDir);
@@ -203,7 +204,7 @@ export function createEdge(config: Config): Server {
         event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
         ...(call.tool === undefined ? {} : { tool: call.tool }),
         ...(level === "full" && call.arguments !== undefined ? { arguments: shorten(call.arguments) } : {}),
-        ms: Date.now() - started,
+        ...(call.trace === undefined ? {} : { trace: call.trace }), ms: Date.now() - started,
       });
     };
 
@@ -295,6 +296,9 @@ function shorten(value: unknown): unknown {
   return text.length > maxLoggedArguments ? `${text.slice(0, maxLoggedArguments)}… (${text.length} characters)` : value;
 }
 
+/** W3C Trace Context, neither ID may be zero */
+const isTrace = /^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$/;
+
 /** Only what the edge needs. SAP checks the message itself. */
 function readCall(body: Buffer): Call | undefined {
   const text = body.toString("utf8");
@@ -311,6 +315,10 @@ function readCall(body: Buffer): Call | undefined {
   if (method === "tools/call" && isObject(params)) {
     call.tool = typeof params.name === "string" ? params.name.slice(0, 200) : "";
     call.arguments = params.arguments;
+    // One ID for the log here and the audit in SAP. The one of the client, if it sends a valid one
+    const meta = isObject(params._meta) ? params._meta : {};
+    call.trace = typeof meta.traceparent === "string" && isTrace.test(meta.traceparent) ? meta.traceparent : `00-${randomBytes(16).toString("hex")}-${randomBytes(8).toString("hex")}-01`;
+    call.message = { ...message, params: { ...params, _meta: { ...meta, traceparent: call.trace } } };
   }
   return call;
 }

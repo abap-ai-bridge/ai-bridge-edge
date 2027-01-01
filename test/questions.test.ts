@@ -90,3 +90,17 @@ test("the official client shows the question and repeats the call itself", async
   assert.deepEqual((await remove()).structuredContent, { done: true });
   assert.deepEqual([changes(), asked.length], [1, 2]);
 });
+
+test("the log of the edge and SAP get the same trace ID", async (t) => {
+  const { sap, call, access_token, log } = await start(t);
+  const send = async (traceparent?: string) => {
+    await call(access_token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ERP_show", arguments: {}, ...(traceparent ? { _meta: { traceparent } } : {}) } });
+    const sent = JSON.parse(sap.calls.findLast(({ body }) => body.includes("tools/call"))!.body).params._meta.traceparent;
+    assert.equal(log().at(-1).trace, sent);
+    return sent as string;
+  };
+  const own = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  assert.equal(await send(own), own);
+  assert.match(await send(), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  assert.notEqual(await send("anything"), "anything");
+});

@@ -8,7 +8,7 @@ MCP server in front of SAP, for your own computer or network. People sign in wit
 | --- | --- |
 | sign-in with OAuth, as MCP clients expect it | hold SAP passwords or a technical user |
 | pass calls on with the ID token of the person | grant authorizations |
-| limit calls per person | change messages, except for blocked tools and the alias of a system |
+| limit calls per person | change messages, except for blocked tools, the alias of a system and a [trace ID](#operation) |
 | block tools, for everyone or by person | add tools on its own, only for [OData services](#odata-services) that you enter and switch on |
 | write its own log | log returned data |
 | switch everything off with one file | keep business data |
@@ -110,11 +110,7 @@ A rule also takes away everything that it does not name. If a person should keep
 
 ## Web interface
 
-People in `EDGE_ADMINS` (Google e-mail addresses or account IDs such as `sub:1234567890`, separated by commas) open `http://localhost:8080/ui/`. It is in English and German and looks like an SAP Fiori app. Without `EDGE_ADMINS` there is no interface. Docker builds it with the image. With Node.js run this once, and again after every update:
-
-```
-npm run build:ui
-```
+People in `EDGE_ADMINS` (Google e-mail addresses or account IDs such as `sub:1234567890`, separated by commas) open `http://localhost:8080/ui/`. It is in English and German, light or dark like your system, and works on a phone. Without `EDGE_ADMINS` there is no interface.
 
 ![Tools of two systems, one of them blocked](docs/images/tools.png)
 
@@ -162,6 +158,8 @@ On `http://localhost` browsers send cookies to every port. Other programs with a
 To lock out one person, lock the SAP user or remove the mapping. `EDGE_PEOPLE` limits who can sign in, a change needs a restart.
 
 **Log:** `data/log/edge-<day>.jsonl`, one line per call and sign-in with time, person, client, tool, outcome and duration. `EDGE_LOG=full` adds the arguments, which can contain personal data. The log in SAP is separate and stays the one that counts.
+
+Every call has a `trace`, the same value as `TRACE_ID` in table `ZAIB_AUDIT`. With it you find a call of the edge in SAP and the other way round. If the client sends none, the edge creates one (W3C Trace Context).
 
 Outcome `question` means that nothing has changed yet and the person is asked first, by SAP or by the edge. If they do not agree, the next line has the outcome `refused`.
 
@@ -227,7 +225,7 @@ npm ci
 npm test   # type check, then tests without SAP and Google
 ```
 
-Packages at run time: [jose](https://github.com/panva/jose) for checking tokens and [saxes](https://github.com/lddubeau/saxes) for the XML of OData services. The interface is built with [OpenUI5](https://openui5.org) (Apache 2.0), which the build downloads. No other SAP software is needed.
+Packages at run time: [jose](https://github.com/panva/jose) for checking tokens and [saxes](https://github.com/lddubeau/saxes) for the XML of OData services. The interface is plain HTML, CSS and JavaScript in `ui/`, without a framework, a build step or files from elsewhere. It looks similar to SAP Fiori, but contains no UI5 and nothing else from SAP.
 
 ## License
 
