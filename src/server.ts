@@ -247,12 +247,11 @@ export function createEdge(config: Config): Server {
     }
 
     // SAP does not log what comes through a service, so there must be no change without a trace here
-    if (call.id !== undefined && call.tool !== undefined && odata.writes(call.tool) && !write({ outcome: "started" }))
-      return rpcError(response, 503, call.id, -32000, "Nothing was changed: the log of the edge is not writable");
+    const beforeChange = (): boolean => write({ outcome: "started" });
 
     const allowed = (tool: string): boolean => !refusal(tool);
     const answer = async (): Promise<Answer> => {
-      if (call.method === "tools/call") return odata.owns(call.tool!) ? odata.call(call.message, call.tool!, idToken) : bridge.call(request.headers, call.message, idToken);
+      if (call.method === "tools/call") return odata.owns(call.tool!) ? odata.call(call.message, call.tool!, idToken, session.identity.subject, beforeChange) : bridge.call(request.headers, call.message, idToken);
       const more = !odata.any ? undefined : call.method === "tools/list" ? await odata.list(idToken, allowed) : { tools: [], problems: [] };
       return bridge.all(request.headers, call.message, idToken, (tool) => !odata.owns(tool) && allowed(tool), more);
     };

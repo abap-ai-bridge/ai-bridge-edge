@@ -2,9 +2,10 @@ import type { IncomingHttpHeaders } from "node:http";
 import { isToolName } from "./blocks.ts";
 import { readText } from "./http.ts";
 import { isObject, parseExact } from "./json.ts";
+import { actionOf } from "./questions.ts";
 import type { SapSystem } from "./sap.ts";
 
-export type Answer = { status: number; body?: string; outcome: "ok" | "refused" | "error"; reason?: string };
+export type Answer = { status: number; body?: string; outcome: "ok" | "refused" | "error" | "question"; reason?: string };
 export type Tool = Record<string, unknown> & { name: string };
 /** How SAP wants a tool to be logged at the edge. Without level SAP says nothing, `known` is false if the tool was not in the list. */
 export type LogSetting = { known: boolean; level?: "full" | "short" | "none"; reads?: boolean };
@@ -55,7 +56,11 @@ export class Bridge {
       const result = { ...(modern ? { resultType: "complete" } : {}), content: [{ type: "text", text }], isError: true };
       return { ...answer, status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) };
     }
-    return isObject(content?.result) && content.result.isError === true ? { ...answer, outcome: "error", reason: "the tool reported an error" } : answer;
+    const result = isObject(content?.result) ? content.result : {};
+    if (result.resultType === "input_required") return { ...answer, outcome: "question" };
+    if (result.isError !== true) return answer;
+    const action = actionOf(params);
+    return action === "decline" || action === "cancel" ? { ...answer, outcome: "refused", reason: "the person did not agree" } : { ...answer, outcome: "error", reason: "the tool reported an error" };
   }
 
   /** initialize, server/discover, tools/list and everything that SAP answers itself */
