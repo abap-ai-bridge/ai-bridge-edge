@@ -90,7 +90,7 @@ test("blocked tools stay visible when SAP does not answer, and a damaged file st
   await block(cookie, { tools: ["release"], blocked: true });
   Object.assign(sap.state, { status: 500, html: true });
   const answer = (await (await get("/ui/api/tools", { cookie })).json()) as { tools: { name: string }[]; problem: string };
-  assert.deepEqual([answer.tools.map(({ name }) => name), answer.problem], [["release"], `${config.systems[0]!.url.host}: SAP sent no MCP answer`]);
+  assert.deepEqual([answer.tools.map(({ name }) => name), answer.problem], [["release"], `${config.systems[0]!.url!.host}: SAP sent no MCP answer`]);
   const file = join(config.dataDir, "blocked-tools.json");
   writeFileSync(file, readFileSync(file, "utf8").slice(0, 10));
   assert.throws(() => createEdge(config));

@@ -17,8 +17,8 @@ async function two(t: TestContext) {
   t.after(() => [ewm, erp].forEach(({ server }) => { server.close(); server.closeAllConnections(); }));
   for (const sap of [ewm, erp]) sap.state.tools = [tool];
   const all = await setup(t, { systems: [
-    { alias: "EWM", description: "Warehouse Hamburg", url: new URL(ewm.url) },
-    { alias: "erp", description: "", url: new URL(erp.url) },
+    { alias: "EWM", description: "Warehouse Hamburg", services: [], url: new URL(ewm.url) },
+    { alias: "erp", description: "", services: [], url: new URL(erp.url) },
   ] });
   const { access_token } = await all.signIn();
   const call = (message: object, headers?: Record<string, string>) => all.call(access_token, message, headers);

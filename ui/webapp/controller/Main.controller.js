@@ -7,7 +7,7 @@ sap.ui.define([
 
   return Controller.extend("aib.edge.controller.Main", {
     onInit: function () {
-      const data = new JSONModel({ tools: [], rules: [], access: [], log: [] });
+      const data = new JSONModel({ tools: [], rules: [], odata: [], access: [], log: [] });
       data.setSizeLimit(10000);
       this.getView().setModel(data);
       this.getView().setModel(new JSONModel({ tab: "tools", search: "", status: "", kind: "", outcome: "", days: "1", person: "", filterText: "" }), "view");
@@ -19,7 +19,9 @@ sap.ui.define([
       this._texts = await this.getOwnerComponent().getModel("i18n").getResourceBundle();
       this._run(async () => this._set("person", (await this._get("me")).person));
       this._run(async () => {
-        this.getView().getModel().setProperty("/access", await this._get("access"));
+        const access = await this._get("access");
+        this.getView().getModel().setProperty("/access", access);
+        this._set("hasOData", access.some(({ services }) => services.length > 0));
         this._filter();
       });
       this.onLoadTools();
@@ -29,11 +31,15 @@ sap.ui.define([
     eventText: function (event) { return event ? this._text("event." + event) : ""; },
     outcomeText: function (outcome) { return outcome ? this._text("outcome." + outcome) : ""; },
 
+    servicesText: function (services) { return services?.length ? this._text("odata") + ": " + services.join(", ") : ""; },
+    switchText: function (read, write) { return this._texts ? this._text("odata." + (read && write ? "readWrite" : write ? "writeOnly" : read ? "readOnly" : "none")) : ""; },
+
     onTab: function () {
       this._set("search", "");
       this._filter();
       if (this._view("tab") === "log") this.onLoadLog();
       if (this._view("tab") === "rules") this.onLoadRules();
+      if (this._view("tab") === "odata") this._loadOData("odata");
     },
 
     onFilter: function () { this._filter(); },
@@ -82,6 +88,53 @@ sap.ui.define([
 
     onUnblock: function () {
       this._change(this._selected().filter(({ blocked }) => blocked).map(({ name }) => name), false);
+    },
+
+    onRefreshOData: function () { this._loadOData("odata?fresh"); },
+    onSwitchRead: function () { this._switch(true, false); },
+    onSwitchOff: function () { this._switch(false, false); },
+
+    onSwitchWrite: function () {
+      const write = this._text("odata.write");
+      MessageBox.warning(this._text("odataWriteQuestion", [this._entities().filter(({ writable }) => writable).length]), {
+        actions: [write, MessageBox.Action.CANCEL], emphasizedAction: write,
+        onClose: (action) => { if (action === write) this._switch(true, true); }
+      });
+    },
+
+    onSelectEntity: function () {
+      const selected = this._entities();
+      this._set("entitySelected", selected.length > 0);
+      this._set("entityWritable", selected.some(({ writable }) => writable));
+    },
+
+    _entities: function () { return this.byId("odataTable").getSelectedContexts(true).map((context) => context.getObject()); },
+
+    _loadOData: function (path) {
+      this._run(async () => {
+        this._set("odataBusy", true);
+        try {
+          const { entities, problems } = await this._get(path);
+          const model = this.getView().getModel();
+          model.setProperty("/odata", entities);
+          model.setProperty("/odataProblem", problems.join("; "));
+        } finally {
+          this._set("odataBusy", false);
+        }
+        this.byId("odataTable").removeSelections(true);
+        this.onSelectEntity();
+        this._filter();
+      });
+    },
+
+    _switch: function (read, write) {
+      const entities = this._entities().filter(({ writable }) => !write || writable).map(({ service, entity }) => ({ service, entity }));
+      this._run(async () => {
+        await this._post("odata", { entities, read, write });
+        MessageToast.show(this._text("saved"));
+        this._loadOData("odata");
+        this.onLoadTools();
+      });
     },
 
     onLoadRules: function () {
@@ -163,9 +216,10 @@ sap.ui.define([
       const status = this._view("status");
       this._apply("toolTable", "toolCount", [...text("name", "description"), ...equals("kind", this._view("kind")), ...equals("blocked", status && status === "blocked")]);
       this._apply("ruleTable", "ruleCount", search ? [new Filter({ path: "", test: ({ name, people, tools }) => [name, ...people, ...tools].some((value) => value.toLowerCase().includes(search.toLowerCase())) })] : []);
+      this._apply("odataTable", "odataCount", text("entity", "service", "description"));
       this._apply("accessTable", "accessCount", text("alias", "description", "name", "system", "address"));
       this._apply("logTable", "logCount", [...text("person", "tool", "method", "reason", "client"), ...equals("outcome", this._view("outcome"))]);
-      const active = { tools: ["status", "kind"], access: [], rules: [], log: ["period", "outcome"] }[this._view("tab")];
+      const active = { tools: ["status", "kind"], access: [], rules: [], odata: [], log: ["period", "outcome"] }[this._view("tab")];
       this._set("filterText", [search, ...active.map((id) => this.byId(id).getSelectedItem()).filter((item) => item?.getKey()).map((item) => item.getText())].filter(Boolean).join(", "));
     },
 

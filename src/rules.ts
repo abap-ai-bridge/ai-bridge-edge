@@ -62,6 +62,11 @@ export class Rules {
     return !own.length || own.some(({ tools }) => tools.includes(tool) || tools.includes(`${tool.slice(0, tool.indexOf("_"))}_*`));
   }
 
+  /** For tools that are not free without a rule. They must be named, a star is not enough. */
+  grants(person: string, tool: string): boolean {
+    return this.#rules.some(({ people, tools }) => people.includes(person.toLowerCase()) && tools.includes(tool));
+  }
+
   #write(rules: Rule[]): void {
     writeJson(this.#file, rules);
     this.#rules = rules;

@@ -7,20 +7,21 @@ import type { SystemConfig } from "./config.ts";
 // Everything else stays in the edge, above all cookies and the token of the client
 const forwarded = ["content-type", "accept", "mcp-protocol-version", "mcp-method", "mcp-name"];
 
-/** Calls the ABAP AI Bridge as the signed-in person */
+/** Calls one SAP system as the signed-in person */
 export class SapSystem {
   readonly alias: string;
   readonly description: string;
-  readonly url: URL;
+  /** The access point of the ABAP AI Bridge, if the system has one */
+  readonly url: URL | undefined;
   readonly #timeoutMs: number;
-  readonly #agent: Agent | undefined;
+  readonly #agent: Agent;
 
   constructor({ alias, description, url, cert }: SystemConfig, timeoutMs: number) {
     this.alias = alias;
     this.description = description;
     this.url = url;
     this.#timeoutMs = timeoutMs;
-    if (url.protocol === "https:") this.#agent = new Agent({ keepAlive: true, ...trust(cert) });
+    this.#agent = new Agent({ keepAlive: true, ...trust(cert) });
   }
 
   get label(): string {
@@ -33,9 +34,14 @@ export class SapSystem {
       const value = headers[name];
       if (typeof value === "string") own[name] = value;
     }
+    return this.request(this.url!, { method: "POST", headers: own, body, timeoutMs });
+  }
+
+  /** Redirects are not followed, the sign-in of the person goes only to the address from the settings */
+  request(url: URL, { method, headers, body, timeoutMs = this.#timeoutMs }: { method: string; headers: Record<string, string | number>; body?: Buffer | string | undefined; timeoutMs?: number }): Promise<IncomingMessage> {
     return new Promise((resolve, reject) => {
-      const options = { method: "POST", headers: own, signal: AbortSignal.timeout(Math.min(timeoutMs, this.#timeoutMs)) };
-      const call = this.#agent ? httpsRequest(this.url, { ...options, agent: this.#agent }) : httpRequest(this.url, options);
+      const options = { method, headers, signal: AbortSignal.timeout(Math.min(timeoutMs, this.#timeoutMs)) };
+      const call = url.protocol === "https:" ? httpsRequest(url, { ...options, agent: this.#agent }) : httpRequest(url, options);
       call.on("response", resolve);
       call.on("error", reject);
       call.end(body);
