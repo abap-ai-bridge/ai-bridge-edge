@@ -143,7 +143,7 @@ test("the limit counts per person", async (t) => {
   const refused = await call(access_token);
   assert.equal(refused.status, 429);
   assert.ok(Number(refused.headers.get("retry-after")) > 0);
-  assert.equal(sap.calls.length, 2);
+  assert.equal(sap.calls.filter(({ body }) => body.includes("tools/call")).length, 2);
   provider.person = { sub: "222", email: "ben@example.com" };
   assert.equal((await call((await signIn()).access_token)).status, 200);
 });
@@ -178,7 +178,8 @@ test("pages of SAP never reach the client, and a missing SAP user is no reason t
 });
 
 test("the log holds arguments only at level full, and never returned data", async (t) => {
-  const { signIn, call, log, config } = await setup(t, { log: "full" });
+  const { signIn, call, log, config, sap } = await setup(t, { log: "full" });
+  sap.state.tools = [{ name: "orders", inputSchema: {} }];
   const { access_token, refresh_token } = await signIn();
   await (await call(access_token)).text();
   assert.deepEqual(log().at(-1).arguments, { customer: "17" });

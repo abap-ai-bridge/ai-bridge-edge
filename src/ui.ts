@@ -140,7 +140,7 @@ export class UserInterface {
 
   /** The tools that SAP offers to this person, and everything that is blocked */
   async #tools(session: Session): Promise<object> {
-    const { blocks, oauth, bridge, odata } = this.#parts;
+    const { blocks, oauth, bridge, odata, config } = this.#parts;
     const { tools: fromSap, problems } = await oauth.idToken(session).then(async (idToken) => {
       const [fromBridge, fromServices] = await Promise.all([bridge.listTools(idToken), odata.list(idToken, () => true)]);
       const own = fromBridge.tools.filter(({ name }) => !odata.owns(name));
@@ -152,10 +152,10 @@ export class UserInterface {
     const tools = fromSap.map((tool) => {
       const hints = isObject(tool.annotations) ? tool.annotations : {};
       const kind = hints.readOnlyHint === true ? "read" : hints.destructiveHint === false ? "write" : "destructive";
-      return { name: String(tool.name), description: String(tool.description ?? ""), kind, listed: true };
+      return { name: String(tool.name), description: String(tool.description ?? ""), kind, listed: true, log: odata.owns(tool.name) ? config.log : bridge.knownLogSetting(tool.name).level ?? config.log };
     });
     const names = new Set(tools.map(({ name }) => name));
-    const hidden = blocks.names().filter((name) => !names.has(name)).map((name) => ({ name, description: "", kind: "", listed: false }));
+    const hidden = blocks.names().filter((name) => !names.has(name)).map((name) => ({ name, description: "", kind: "", listed: false, log: "" }));
     return {
       tools: [...tools, ...hidden].map((tool) => {
         const block = blocks.get(tool.name);

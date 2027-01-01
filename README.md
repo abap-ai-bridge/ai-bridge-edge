@@ -127,6 +127,7 @@ A rule has a name, people and the tools that they may use. Rules only take away:
 - People **with a rule** may only use the tools in it, and only if SAP allows them too. Several rules of a person add up.
 - A rule without tools allows nothing. New tools in SAP are not in a rule automatically, except with *All tools of* a system.
 - A blocked tool stays blocked, whatever a rule says.
+- Rules name e-mail addresses that the provider has confirmed. If it confirms none, as some providers other than Google do, the person gets no tools as soon as there is any rule. Then name the ID of the account from the log in the rule.
 
 Changes apply at once. Every change is in the log with the complete rule. You choose from the tools that your own SAP user may use, so the person who maintains rules needs a broad role in SAP.
 
@@ -141,9 +142,15 @@ touch data/STOP                              # Node.js
 docker compose exec edge touch /data/STOP    # Docker
 ```
 
+The edge passes on only the MCP methods it needs for tools. Everything else is refused.
+
 To lock out one person, lock the SAP user or remove the mapping. `EDGE_PEOPLE` limits who can sign in, a change needs a restart.
 
 **Log:** `data/log/edge-<day>.jsonl`, one line per call and sign-in with time, person, client, tool, outcome and duration. `EDGE_LOG=full` adds the arguments, which can contain personal data. The log in SAP is separate and stays the one that counts.
+
+A change through an OData service leaves two lines, `started` and the result. If the first cannot be written, the edge refuses the change, because this is the only log for it.
+
+For tools of the ABAP AI Bridge SAP can set the level per toolset or access point, field *Log at the Edge* in the [maintenance app](https://github.com/abap-ai-bridge/ai-bridge-fiori/blob/main/docs/maintenance-app.md#how-much-is-logged). It wins over `EDGE_LOG`: full, short, or none, which leaves only refused, failed and writing calls. The edge gets it with the list of tools and asks again after five minutes at the latest. If it does not know the level, it logs without arguments.
 
 **Settings:** all of them are in [.env.example](.env.example). Also possible:
 
@@ -171,7 +178,11 @@ Only known clients can start a sign-in, initially Claude Code. The edge does not
 
 Other computers need an address with HTTPS. Google accepts neither an IP address nor an internal name such as `edge.local` as redirect address, only `localhost` or a name below a public domain. The name may point to an internal address. The edge needs no access from the internet for this.
 
-claude.ai and the Claude apps call from the cloud of Anthropic. For them the edge must be [reachable from the internet](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). Do this only after the tests above.
+claude.ai and the Claude apps call from the cloud of Anthropic. For them the edge must be [reachable from the internet](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). Do this only after the tests above, and:
+
+- Fill `EDGE_PEOPLE`. Without it everybody with a Google account can sign in at the edge. SAP refuses strangers, but each of their calls reaches it.
+- Put a reverse proxy in front that limits requests per address. The edge limits calls per signed-in person, not sign-ins that somebody starts again and again.
+- Do not open `/ui/` to the internet, block the path in the proxy.
 
 ## If something fails
 

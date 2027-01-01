@@ -16,7 +16,8 @@ const v4 = `<edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odat
 <EntityType Name="OrderType"><Key><PropertyRef Name="Id"/></Key><Property Name="Id" Type="Edm.Int32" Nullable="false"/>
 <Property Name="Note" Type="Edm.String" MaxLength="10"/><Property Name="Amount" Type="Edm.Decimal"/></EntityType>
 <EntityType Name="DraftType"><Key><PropertyRef Name="Id"/><PropertyRef Name="IsActiveEntity"/></Key><Property Name="Id" Type="Edm.Int32"/><Property Name="IsActiveEntity" Type="Edm.Boolean"/></EntityType>
-<EntityContainer Name="C"><EntitySet Name="Order" EntityType="SAP__self.OrderType"/><EntitySet Name="Draft" EntityType="com.sap.orders.DraftType"/></EntityContainer>
+<EntityType Name="OddType"><Key><PropertyRef Name="Id"/></Key><Property Name="Id" Type="Edm.Duration"/></EntityType>
+<EntityContainer Name="C"><EntitySet Name="Odd" EntityType="com.sap.orders.OddType"/><EntitySet Name="Order" EntityType="SAP__self.OrderType"/><EntitySet Name="Draft" EntityType="com.sap.orders.DraftType"/></EntityContainer>
 </Schema></edmx:DataServices></edmx:Edmx>`;
 
 type Call = { method: string; url: string; headers: IncomingHttpHeaders; body: string };

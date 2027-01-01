@@ -19,6 +19,8 @@ import { randomToken } from "./store.ts";
 import { UserInterface } from "./ui.ts";
 
 const maxMcpBody = 262_144; // the same as in SAP
+// Anything else would reach SAP without a check of the rules, also what a later version of SAP may know
+const methods = ["initialize", "server/discover", "ping", "tools/list", "tools/call"];
 const maxFormBody = 16_384;
 
 type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown };
@@ -49,7 +51,7 @@ export function createEdge(config: Config): Server {
 
     if (route === "GET /health") return json(response, stopped ? 503 : 200, { status: stopped ? "stopped" : "ok" });
     if (stopped) {
-      if (url.pathname === "/mcp") log.write({ event: "call", outcome: "refused", reason: "stopped" });
+      if (url.pathname === "/mcp" && limiter.isNews("")) log.write({ event: "call", outcome: "refused", reason: "stopped" });
       return json(response, 503, { error: "stopped", error_description: "The edge is switched off by its operator" });
     }
     if (url.pathname === "/mcp") return mcp(request, response);
@@ -164,16 +166,22 @@ export function createEdge(config: Config): Server {
     const call = readCall(body);
     if (!call) return rpcError(response, 400, undefined, -32600, "Invalid request");
 
-    const write = (entry: Pick<LogEntry, "outcome" | "reason" | "status">): void => log.write({
-      event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
-      ...(call.tool === undefined ? {} : { tool: call.tool }),
-      ...(config.log === "full" && call.arguments !== undefined ? { arguments: call.arguments } : {}),
-      ms: Date.now() - started,
-    });
+    const ofBridge = call.tool !== undefined && !odata.owns(call.tool);
+    const write = (entry: Pick<LogEntry, "outcome" | "reason" | "status">, setting = ofBridge ? bridge.knownLogSetting(call.tool!) : { known: true }): boolean => {
+      // SAP decides per tool. If it says nothing the setting of the edge counts, and if nobody knows it the arguments stay out.
+      const level = setting.known ? setting.level ?? config.log : "short";
+      if (level === "none" && entry.outcome === "ok" && setting.reads) return true;
+      return log.write({
+        event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
+        ...(call.tool === undefined ? {} : { tool: call.tool }),
+        ...(level === "full" && call.arguments !== undefined ? { arguments: call.arguments } : {}),
+        ms: Date.now() - started,
+      });
+    };
 
     const wait = limiter.take(session.identity.subject);
     if (wait) {
-      write({ outcome: "refused", reason: "limit", status: 429 });
+      if (limiter.isNews(session.identity.subject)) write({ outcome: "refused", reason: "limit", status: 429 }, { known: false });
       response.setHeader("Retry-After", wait);
       return rpcError(response, 429, call.id, -32000, `Too many calls, try again in ${wait} seconds`);
     }
@@ -185,8 +193,12 @@ export function createEdge(config: Config): Server {
       if (!isToolName(tool)) return "no valid tool name";
       if (blocks.get(tool)) return "blocked";
       if (odata.owns(tool)) return rules.grants(person(session.identity), tool) ? undefined : "no rule allows it for the person";
-      return rules.allows(person(session.identity), tool) ? undefined : "not in the rules of the person";
+      return rules.allows(person(session.identity), tool, session.identity.email !== "") ? undefined : "not in the rules of the person";
     };
+    if (call.id !== undefined && !methods.includes(call.method)) {
+      write({ outcome: "refused", reason: "unknown method", status: 404 });
+      return rpcError(response, 404, call.id, -32601, "Method not found");
+    }
     const refused = call.method === "tools/call" ? refusal(call.tool) : undefined;
     if (refused) {
       write({ outcome: "refused", reason: refused, status: 200 });
@@ -206,14 +218,18 @@ export function createEdge(config: Config): Server {
       return rpcError(response, 502, call.id, -32000, "The identity provider is not reachable");
     }
 
+    // SAP does not log what comes through a service, so there must be no change without a trace here
+    if (call.id !== undefined && call.tool !== undefined && odata.writes(call.tool) && !write({ outcome: "started" }))
+      return rpcError(response, 503, call.id, -32000, "Nothing was changed: the log of the edge is not writable");
+
     const allowed = (tool: string): boolean => !refusal(tool);
     const answer = async (): Promise<Answer> => {
       if (call.method === "tools/call") return odata.owns(call.tool!) ? odata.call(call.message, call.tool!, idToken) : bridge.call(request.headers, call.message, idToken);
       const more = !odata.any ? undefined : call.method === "tools/list" ? await odata.list(idToken, allowed) : { tools: [], problems: [] };
       return bridge.all(request.headers, call.message, idToken, (tool) => !odata.owns(tool) && allowed(tool), more);
     };
-    const { status, body: content, outcome, reason } = await answer();
-    write({ outcome, status, ...(reason === undefined ? {} : { reason }) });
+    const [{ status, body: content, outcome, reason }, setting] = await Promise.all([answer(), ofBridge ? bridge.logSetting(call.tool!, idToken) : undefined]);
+    write({ outcome, status, ...(reason === undefined ? {} : { reason }) }, setting);
     response.statusCode = status;
     if (content !== undefined) response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.end(content);
