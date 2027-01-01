@@ -11,8 +11,10 @@ export class OAuthError extends Error {
   }
 }
 
+const uiClient: Client = { id: "", name: "Edge", redirectUris: [] };
+
 type Request = { client: Client; redirectUri: string; challenge: string; state?: string };
-type Pending = Request & { browser: string; nonce: string; verifier: string; confirmed: boolean };
+type Pending = Partial<Request> & { browser: string; nonce: string; verifier: string; confirmed: boolean };
 type Code = Request & { session: Session };
 export type Session = {
   client: Client;
@@ -25,6 +27,7 @@ type RefreshToken = { session: Session; replacedAt?: number };
 
 const pendingMs = 10 * 60_000;
 const codeMs = 60_000;
+const uiMs = 8 * 60 * 60_000;
 const accessMs = 60 * 60_000;
 // Several windows of a client can refresh at the same moment
 const reuseGraceMs = 30_000;
@@ -36,6 +39,7 @@ export class AuthorizationServer {
   readonly #pending = new ExpiringMap<Pending>(1_000);
   readonly #codes = new ExpiringMap<Code>(1_000);
   readonly #access = new ExpiringMap<Session>(20_000);
+  readonly #ui = new ExpiringMap<Session>(1_000);
   readonly #refresh = new ExpiringMap<RefreshToken>(20_000);
 
   constructor(config: Config, provider: IdentityProvider) {
@@ -89,6 +93,14 @@ export class AuthorizationServer {
     return { id, client, redirectHost: new URL(redirectUri).host };
   }
 
+  /** Sign-in at the web interface of the edge. There is no other program to ask about, so it goes straight on. */
+  async startUi(browser: string): Promise<string> {
+    const id = randomToken();
+    const pending: Pending = { browser, nonce: randomToken(), verifier: randomToken(), confirmed: true };
+    this.#pending.set(id, pending, pendingMs);
+    return this.#provider.authorizationUrl({ state: id, nonce: pending.nonce, verifier: pending.verifier });
+  }
+
   /** Step 2: the person has agreed on our page, continue at the identity provider */
   async confirm(id: string, browser: string): Promise<string> {
     const pending = this.#own(id, browser);
@@ -99,24 +111,32 @@ export class AuthorizationServer {
   cancel(id: string, browser: string): string {
     const pending = this.#own(id, browser);
     this.#pending.delete(id);
-    return this.#back(pending, { error: "access_denied" });
+    return back(pending, this.#config.url, { error: "access_denied" });
   }
 
   /** Step 3: the provider sends the browser back */
-  async finish(query: URLSearchParams, browser: string): Promise<{ location: string; session?: Session }> {
+  async finish(query: URLSearchParams, browser: string): Promise<{ location: string; session?: Session; uiToken?: string }> {
     const id = query.get("state") ?? "";
     const pending = this.#own(id, browser);
     if (!pending.confirmed) throw new OAuthError("invalid_request", "The sign-in was not confirmed");
     this.#pending.delete(id);
     const providerCode = query.get("code");
-    if (!providerCode) return { location: this.#back(pending, { error: "access_denied" }) };
+    const refused = { location: back(pending, this.#config.url, { error: "access_denied" }) };
+    if (!providerCode) return refused;
     const identity = await this.#provider.signIn(providerCode, pending.verifier, pending.nonce);
-    const { people } = this.#config;
-    if (people.length && !people.includes(identity.email)) return { location: this.#back(pending, { error: "access_denied" }) };
-    const session: Session = { client: pending.client, identity, ends: Date.now() + this.#config.sessionHours * 3_600_000, revoked: false };
+    const { people, admins, url, sessionHours } = this.#config;
+    if (!isClientRequest(pending)) {
+      if (!admins.includes(identity.email)) return refused;
+      const session: Session = { client: uiClient, identity, ends: Date.now() + uiMs, revoked: false };
+      const uiToken = randomToken();
+      this.#ui.set(sha256(uiToken), session, uiMs);
+      return { location: `${url}/ui/`, session, uiToken };
+    }
+    if (people.length && !people.includes(identity.email)) return refused;
+    const session: Session = { client: pending.client, identity, ends: Date.now() + sessionHours * 3_600_000, revoked: false };
     const code = randomToken();
     this.#codes.set(sha256(code), { ...pending, session }, codeMs);
-    return { location: this.#back(pending, { code }), session };
+    return { location: back(pending, url, { code }), session };
   }
 
   token(form: URLSearchParams): object {
@@ -129,6 +149,16 @@ export class AuthorizationServer {
   session(accessToken: string): Session | undefined {
     const session = this.#access.get(sha256(accessToken));
     return session && isAlive(session) ? session : undefined;
+  }
+
+  /** Kept apart from the tokens of the clients, neither works in place of the other */
+  uiSession(token: string): Session | undefined {
+    const session = this.#ui.get(sha256(token));
+    return session && isAlive(session) ? session : undefined;
+  }
+
+  endUi(token: string): void {
+    this.#ui.delete(sha256(token));
   }
 
   /** ID token for SAP, renewed shortly before it expires */
@@ -185,13 +215,17 @@ export class AuthorizationServer {
     if (values.getAll("resource").some((resource) => resource !== this.resource))
       throw new OAuthError("invalid_target", "Unknown resource");
   }
+}
 
-  #back(request: Request, values: Record<string, string>): string {
-    const url = new URL(request.redirectUri);
-    const all = { ...values, ...(request.state === undefined ? {} : { state: request.state }), iss: this.#config.url };
-    for (const [name, value] of Object.entries(all)) url.searchParams.set(name, value);
-    return url.href;
-  }
+const isClientRequest = (pending: Pending): pending is Pending & Request => pending.client !== undefined;
+
+/** Back to the program that asked, or to the web interface */
+function back(request: Partial<Request>, issuer: string, values: Record<string, string>): string {
+  if (request.redirectUri === undefined) return `${issuer}/ui/refused`;
+  const url = new URL(request.redirectUri);
+  const all = { ...values, ...(request.state === undefined ? {} : { state: request.state }), iss: issuer };
+  for (const [name, value] of Object.entries(all)) url.searchParams.set(name, value);
+  return url.href;
 }
 
 const isAlive = (session: Session): boolean => !session.revoked && session.ends > Date.now();

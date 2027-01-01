@@ -1,8 +1,8 @@
-import { accessSync, appendFileSync, constants, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 export type LogEntry = {
-  event: "call" | "sign-in";
+  event: "call" | "sign-in" | "block" | "unblock";
   outcome: "ok" | "refused" | "error";
   reason?: string;
   person?: string;
@@ -36,6 +36,25 @@ export class EdgeLog {
     } catch (error) {
       console.error("Log is not writable:", (error as Error).message); // SAP keeps its own log
     }
+  }
+
+  /** Entries of the last days, the newest first */
+  read(days: number): object[] {
+    const entries: object[] = [];
+    for (let back = 0; back < days; back++) {
+      const day = new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
+      const file = join(this.#folder, `edge-${day}.jsonl`);
+      if (!existsSync(file)) continue;
+      for (const line of readFileSync(file, "utf8").split("\n").reverse()) {
+        if (!line) continue;
+        try {
+          entries.push(JSON.parse(line) as object);
+        } catch {
+          // a line that was cut off when the computer went down
+        }
+      }
+    }
+    return entries;
   }
 
   #clean(today: string): void {

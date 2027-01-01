@@ -6,7 +6,7 @@ const texts = {
     target: (host: string) => `Die Anmeldung geht danach an ${host}.`,
     local: "Das ist ein Programm auf diesem Computer. Fahren Sie nur fort, wenn Sie die Anmeldung gerade selbst gestartet haben.",
     yes: "Weiter zur Anmeldung", no: "Abbrechen",
-    failed: "Die Anmeldung hat nicht geklappt", retry: "Bitte starten Sie die Anmeldung in Ihrem Programm noch einmal.",
+    failed: "Die Anmeldung hat nicht geklappt", retry: "Bitte starten Sie die Anmeldung noch einmal.", out: "Sie sind abgemeldet", again: "Wieder anmelden",
   },
   en: {
     title: "Sign in to the SAP system",
@@ -15,7 +15,7 @@ const texts = {
     target: (host: string) => `The sign-in is then sent to ${host}.`,
     local: "This is a program on this computer. Continue only if you have just started the sign-in yourself.",
     yes: "Continue to sign-in", no: "Cancel",
-    failed: "The sign-in did not work", retry: "Please start the sign-in in your program again.",
+    failed: "The sign-in did not work", retry: "Please start the sign-in again.", out: "You are signed out", again: "Sign in again",
   },
 };
 
@@ -33,6 +33,11 @@ export function consentPage(accept: string | undefined, values: { id: string; cl
 export function errorPage(accept: string | undefined, reason: string): string {
   const t = texts[language(accept)];
   return page(accept, t.failed, `<p>${t.retry}</p><p class="reason">${escape(reason)}</p>`);
+}
+
+export function signedOutPage(accept: string | undefined): string {
+  const t = texts[language(accept)];
+  return page(accept, t.out, `<p><a href="/ui/">${t.again}</a></p>`);
 }
 
 function page(accept: string | undefined, title: string, body: string): string {
