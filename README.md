@@ -77,6 +77,14 @@ One edge can connect several systems or access points. Clients see one MCP serve
 
 Whoever can change this file decides where the sign-in of every person is sent. Protect it like a password. A change needs a restart.
 
+## Skills and tables
+
+[Skills](https://github.com/abap-ai-bridge/ai-bridge-base#skills) and [results as a table](https://github.com/abap-ai-bridge/ai-bridge-base#results-as-a-table-in-the-chat) pass through the edge. Older clients get the skills as prompts.
+
+- With several systems the alias stands in the address, `skill://EWM/check-orders/SKILL.md`. The text stays as it is in SAP, because clients compare it with its digest. It names the tools without the alias; the edge tells the model so.
+- A skill belongs to a toolset, which the edge does not know. So it decides by system: whoever has no tool of a system in the rules gets no skills from there. A skill contains instructions and no business data. To withdraw a single one, do it in SAP.
+- The log shows which skill or page somebody has read.
+
 ## OData services
 
 For systems or data without tools of the ABAP AI Bridge. The edge turns the entities of an OData service, V2 or V4, into tools. Enter the service in `systems.json`, with the address of the service and not of an entity:

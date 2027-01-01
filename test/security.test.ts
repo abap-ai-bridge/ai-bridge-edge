@@ -90,9 +90,9 @@ test("only known MCP methods are passed on", async (t) => {
   t.after(odata.close);
   const { signIn, call } = await startUi(t, { systems: [{ alias: "ERP", description: "", services: odata.services }] });
   const { access_token } = await signIn();
-  for (const method of ["constructor", "__proto__", "resources/read"]) assert.equal((await call(access_token, rpc(method))).status, 404, method);
+  for (const method of ["constructor", "__proto__", "resources/subscribe"]) assert.equal((await call(access_token, rpc(method))).status, 404, method);
   const bridge = await startUi(t);
-  assert.equal((await bridge.call((await bridge.signIn()).access_token, rpc("resources/read"))).status, 404);
+  assert.equal((await bridge.call((await bridge.signIn()).access_token, rpc("resources/subscribe"))).status, 404);
   assert.equal(bridge.sap.calls.length, 0);
 });
 

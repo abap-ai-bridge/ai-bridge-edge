@@ -10,6 +10,8 @@ export type LogEntry = {
   client?: string;
   method?: string;
   tool?: string;
+  /** The address or name of a skill, page or prompt */
+  target?: string;
   arguments?: unknown;
   rule?: { name: string; people: string[]; tools: string[] };
   entities?: string[];

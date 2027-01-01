@@ -5,6 +5,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { Blocks, isToolName } from "./blocks.ts";
 import { Bridge, errorBody, type Answer } from "./bridge.ts";
+import { reads } from "./content.ts";
 import { isLoopback, type Config } from "./config.ts";
 import { json, person, readBody, TooLarge } from "./http.ts";
 import { hasDuplicateNames, isObject, parseExact } from "./json.ts";
@@ -23,11 +24,14 @@ import { UserInterface } from "./ui.ts";
 
 const maxMcpBody = 262_144; // the same as in SAP
 // Anything else would reach SAP without a check of the rules, also what a later version of SAP may know
-const methods = ["initialize", "server/discover", "ping", "tools/list", "tools/call"];
+const methods = [
+  "initialize", "server/discover", "ping", "tools/list", "tools/call",
+  "skills/list", "resources/list", "resources/templates/list", "prompts/list", ...Object.keys(reads),
+];
 const maxFormBody = 16_384;
 const openPerMinute = 120; // requests without a sign-in, per address
 
-type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; arguments?: unknown; trace?: string };
+type Call = { message: Record<string, unknown>; id?: string | number; method: string; tool?: string; /** the skill, page or prompt that is read */ target?: string; arguments?: unknown; trace?: string };
 
 export function createEdge(config: Config): Server {
   const people = new People(config.dataDir);
@@ -202,7 +206,7 @@ export function createEdge(config: Config): Server {
       if (level === "none" && entry.outcome === "ok" && setting.reads) return true;
       return log.write({
         event: "call", ...entry, person: person(session.identity), client: session.client.name, method: call.method,
-        ...(call.tool === undefined ? {} : { tool: call.tool }),
+        ...(call.tool === undefined ? {} : { tool: call.tool }), ...(call.target === undefined ? {} : { target: call.target }),
         ...(level === "full" && call.arguments !== undefined ? { arguments: shorten(call.arguments) } : {}),
         ...(call.trace === undefined ? {} : { trace: call.trace }), ms: Date.now() - started,
       });
@@ -216,7 +220,8 @@ export function createEdge(config: Config): Server {
     }
 
     const nameHeader = request.headers["mcp-name"];
-    if (call.tool !== undefined && nameHeader !== undefined && nameHeader !== call.tool)
+    const named = call.tool ?? call.target;
+    if (named !== undefined && nameHeader !== undefined && nameHeader !== named)
       return rpcError(response, 400, call.id, -32020, "Header mismatch: Mcp-Name does not match the body");
     const refusal = (tool: unknown): string | undefined => {
       if (!isToolName(tool)) return "no valid tool name";
@@ -251,10 +256,15 @@ export function createEdge(config: Config): Server {
     const beforeChange = (): boolean => write({ outcome: "started" });
 
     const allowed = (tool: string): boolean => !refusal(tool);
+    const ofPerson = {
+      tool: (tool: string): boolean => !odata.owns(tool) && allowed(tool),
+      system: (alias: string): boolean => rules.reaches(people.names(session.identity), alias),
+    };
     const answer = async (): Promise<Answer> => {
       if (call.method === "tools/call") return odata.owns(call.tool!) ? odata.call(call.message, call.tool!, idToken, session.identity.subject, beforeChange) : bridge.call(request.headers, call.message, idToken);
+      if (call.target !== undefined) return bridge.read(request.headers, call.message, idToken, ofPerson);
       const more = !odata.any ? undefined : call.method === "tools/list" ? await odata.list(idToken, allowed) : { tools: [], problems: [] };
-      return bridge.all(request.headers, call.message, idToken, (tool) => !odata.owns(tool) && allowed(tool), more);
+      return bridge.all(request.headers, call.message, idToken, ofPerson, more);
     };
     const [{ status, body: content, outcome, reason }, setting] = await Promise.all([answer(), ofBridge ? bridge.logSetting(call.tool!, idToken) : undefined]);
     const isLogged = write({ outcome, status, ...(reason === undefined ? {} : { reason }) }, setting);
@@ -312,6 +322,8 @@ function readCall(body: Buffer): Call | undefined {
     if (!Number.isSafeInteger(number)) return undefined;
     call.id = number;
   }
+  const kind = Object.hasOwn(reads, method) ? reads[method] : undefined;
+  if (kind) call.target = isObject(params) && typeof params[kind] === "string" ? params[kind].slice(0, 500) : "";
   if (method === "tools/call" && isObject(params)) {
     call.tool = typeof params.name === "string" ? params.name.slice(0, 200) : "";
     call.arguments = params.arguments;
