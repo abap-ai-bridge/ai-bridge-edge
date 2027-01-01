@@ -4,6 +4,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { isLoopback, type Config } from "./config.ts";
+import { hasDuplicateNames, isObject } from "./json.ts";
 import { Limiter } from "./limiter.ts";
 import { EdgeLog, type LogEntry } from "./log.ts";
 import { AuthorizationServer, OAuthError } from "./oauth.ts";
@@ -206,13 +207,14 @@ async function readBody(request: IncomingMessage, max: number): Promise<Buffer> 
 
 /** Only what the log needs. SAP checks the message itself. */
 function readCall(body: Buffer): Call | undefined {
+  const text = body.toString("utf8");
   let message: unknown;
   try {
-    message = JSON.parse(body.toString("utf8"));
+    message = JSON.parse(text);
   } catch {
     return undefined;
   }
-  if (!isObject(message) || typeof message.method !== "string") return undefined;
+  if (!isObject(message) || typeof message.method !== "string" || hasDuplicateNames(text)) return undefined;
   const { id, method, params } = message;
   const call: Call = { method: method.slice(0, 100) };
   if (typeof id === "string" || typeof id === "number") call.id = id;
@@ -223,7 +225,6 @@ function readCall(body: Buffer): Call | undefined {
   return call;
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const person = (identity: { email: string; subject: string }): string => identity.email || identity.subject;
 
 function readCookie(request: IncomingMessage, name: string): string {

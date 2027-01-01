@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Config } from "../src/config.ts";
+import { hasDuplicateNames } from "../src/json.ts";
 import { startAll } from "./fakes.ts";
 
 const clientId = "https://claude.ai/oauth/claude-code-client-metadata";
@@ -235,4 +236,15 @@ test("other sites, other methods and large or broken messages stop at the edge",
   assert.equal((await call(access_token, [])).status, 400);
   assert.equal((await call(access_token, { jsonrpc: "2.0", id: 1, method: "x", params: { text: "a".repeat(262_144) } })).status, 413);
   assert.equal(sap.calls.length, 0);
+});
+
+test("a message that SAP would read differently than the edge is refused", async (t) => {
+  const { signIn, url, sap } = await setup(t);
+  const { access_token } = await signIn();
+  const body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hidden","arguments":{},"n\\u0061me":"shown"}}';
+  const answer = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json" }, body });
+  assert.equal(answer.status, 400);
+  assert.equal(sap.calls.length, 0);
+  for (const fine of ['{"a":{"b":1},"b":"a"}', '[{"a":1},{"a":1}]', '{"a":"\\"a\\":{","b":["a","a"]}']) assert.equal(hasDuplicateNames(fine), false, fine);
+  for (const wrong of ['{"a":{"b":1},"a":2}', '[{"x":[{}],"x" : 1}]']) assert.equal(hasDuplicateNames(wrong), true, wrong);
 });
