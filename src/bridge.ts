@@ -1,14 +1,17 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { isToolName } from "./blocks.ts";
+import { capabilities, lists, reads, renamed, split, withPage, type Name } from "./content.ts";
 import { readText } from "./http.ts";
 import { isObject, parseExact } from "./json.ts";
 import { actionOf } from "./questions.ts";
 import type { SapSystem } from "./sap.ts";
 
-export type Answer = { status: number; body?: string; outcome: "ok" | "refused" | "error" | "question"; reason?: string };
+export type Answer = { status: number; body?: string; outcome: "ok" | "refused" | "error" | "question" | "started"; reason?: string; /** not worth a line in the log */ isRoutine?: boolean };
 export type Tool = Record<string, unknown> & { name: string };
 /** How SAP wants a tool to be logged at the edge. Without level SAP says nothing, `known` is false if the tool was not in the list. */
 export type LogSetting = { known: boolean; level?: "full" | "short" | "none"; reads?: boolean };
+/** What the rules let through: tools by name, everything else by system */
+export type Allowed = { tool: (name: string) => boolean; system: (alias: string) => boolean };
 type Message = Record<string, unknown>;
 /** isUnclear: the message may have arrived, but there is no usable answer */
 type Reply = { system: SapSystem; message?: Message; answer: Answer; isUnclear?: boolean };
@@ -44,7 +47,7 @@ export class Bridge {
 
   async call(headers: IncomingHttpHeaders, message: Message, idToken: string): Promise<Answer> {
     const params = isObject(message.params) ? message.params : {};
-    const target = typeof params.name === "string" ? this.#find(params.name) : undefined;
+    const target = typeof params.name === "string" ? this.#target("name", params.name) : undefined;
     if (!target) return { status: 200, outcome: "refused", reason: "unknown tool", body: errorBody(message.id, -32602, "Unknown tool") };
     const { system, name } = target;
     const own = { ...message, params: { ...params, name } };
@@ -57,14 +60,35 @@ export class Bridge {
       return { ...answer, status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) };
     }
     const result = isObject(content?.result) ? content.result : {};
+    if (result.resultType === "task")
+      return { ...answer, body: JSON.stringify({ ...content, result: renamed(result, system.alias) }), outcome: "started", reason: "runs in the background in SAP" };
     if (result.resultType === "input_required") return { ...answer, outcome: "question" };
     if (result.isError !== true) return answer;
     const action = actionOf(params);
     return action === "decline" || action === "cancel" ? { ...answer, outcome: "refused", reason: "the person did not agree" } : { ...answer, outcome: "error", reason: "the tool reported an error" };
   }
 
-  /** initialize, server/discover, tools/list and everything that SAP answers itself */
-  async all(headers: IncomingHttpHeaders, message: Message, idToken: string, allowed: (tool: string) => boolean, more?: { tools: Tool[]; problems: string[] }): Promise<Answer> {
+  /** One skill, page or prompt of one system */
+  async read(headers: IncomingHttpHeaders, message: Message, idToken: string, allowed: Allowed): Promise<Answer> {
+    const params = isObject(message.params) ? message.params : {};
+    const kind = reads[String(message.method)]!;
+    const value = params[kind];
+    const target = typeof value === "string" ? this.#target(kind, value) : undefined;
+    if (!target || !allowed.system(target.system.alias)) {
+      const reason = target ? "no tool of this system in the rules of the person" : "unknown address";
+      return { status: 200, outcome: "refused", reason, body: errorBody(message.id, -32602, kind === "taskId" ? "Unknown task" : "Unknown resource") };
+    }
+    const { system, name } = target;
+    const own = { ...message, params: { ...params, [kind]: name } };
+    const { answer, message: content } = await this.#send(system, { ...headers, ...(headers["mcp-name"] === undefined ? {} : { "mcp-name": name }) }, own, idToken);
+    if (!isObject(content?.result)) return isObject(content?.error) ? { ...answer, outcome: "error", reason: "SAP refused it" } : answer;
+    // Clients ask every few seconds
+    const isRoutine = message.method === "tasks/get" && content.result.status === "working";
+    return { ...answer, body: JSON.stringify({ ...content, result: renamed(content.result, system.alias) }), ...(isRoutine ? { isRoutine } : {}) };
+  }
+
+  /** initialize, server/discover, the lists and everything that SAP answers itself */
+  async all(headers: IncomingHttpHeaders, message: Message, idToken: string, allowed: Allowed, more?: { tools: Tool[]; problems: string[] }): Promise<Answer> {
     if (message.id === undefined) return { status: 202, outcome: "ok" }; // a notification, SAP does nothing with it
     const replies = await this.#ask(headers, message, idToken);
     const good = replies.filter((reply) => isObject(reply.message?.result));
@@ -79,9 +103,18 @@ export class Bridge {
     }
     const problems = replies.filter((reply) => !good.includes(reply)).map(({ system, answer }) => `${system.alias}: ${answer.reason ?? `HTTP ${answer.status}`}`).concat(problemsOfMore);
     const result = { ...(first.message!.result as Message) };
-    if (Array.isArray(result.tools)) result.tools = good.flatMap((reply) => this.#tools(reply)).filter(({ name }) => allowed(name)).concat(more?.tools ?? []);
+    const isList = lists.some((name) => Array.isArray(result[name]));
+    for (const name of lists) {
+      if (!Array.isArray(result[name])) continue;
+      if (name === "tools") result.tools = good.flatMap((reply) => this.#tools(reply)).filter((tool) => allowed.tool(tool.name)).concat(more?.tools ?? []);
+      else result[name] = good.filter(({ system }) => allowed.system(system.alias)).flatMap(({ system, message }) => {
+        const own = renamed(message!.result as Message, system.alias)[name];
+        return Array.isArray(own) ? own : [];
+      });
+    }
+    if (isObject(result.capabilities)) result.capabilities = capabilities(good.map((reply) => (reply.message!.result as Message).capabilities));
     const instructions = this.#instructions(good);
-    if (instructions && !("tools" in result)) result.instructions = instructions;
+    if (instructions && !isList) result.instructions = instructions;
     return {
       status: 200, outcome: "ok", body: JSON.stringify({ ...first.message, result }), ...(problems.length ? { reason: problems.join("; ") } : {}),
     };
@@ -150,12 +183,12 @@ export class Bridge {
     return { status: 200, outcome: "ok", body: JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { ...modern, ...result } }) };
   }
 
-  #find(tool: string): { system: SapSystem; name: string } | undefined {
+  #target(kind: Name, value: string): { system: SapSystem; name: string } | undefined {
     const [only] = this.#bridged;
-    if (only && !only.alias) return { system: only, name: tool };
-    const end = tool.indexOf("_"); // an alias has no underscore
-    const system = this.#bridged.find(({ alias }) => alias === tool.slice(0, end));
-    return system && end > 0 ? { system, name: tool.slice(end + 1) } : undefined;
+    if (only && !only.alias) return { system: only, name: value };
+    const parts = split(kind, value); // an alias has no underscore
+    const system = parts && this.#bridged.find(({ alias }) => alias === parts.alias);
+    return system ? { system, name: parts.own } : undefined;
   }
 
   #tools({ system, message }: Reply): Tool[] {
@@ -170,6 +203,7 @@ export class Bridge {
     }
     return tools.map((tool) => !system.alias ? tool : {
       ...tool, name: `${system.alias}_${tool.name}`, description: `[${system.label}] ${String(tool.description ?? "")}`.trimEnd(),
+      ...("_meta" in tool ? { _meta: withPage(tool._meta, system.alias) } : {}),
       ...(typeof tool.title === "string" ? { title: `${tool.title} (${system.alias})` } : {}),
     });
   }
@@ -179,7 +213,7 @@ export class Bridge {
     const texts = [...replies, ...silent].map(({ system, message }) => {
       const own = (message!.result as Message).instructions;
       const text = typeof own === "string" ? own : "";
-      return system.alias ? `Tools starting with "${system.alias}_" run in ${system.label}. ${text}`.trimEnd() : text;
+      return system.alias ? `Tools starting with "${system.alias}_" run in ${system.label}. Skills from there name these tools without "${system.alias}_". ${text}`.trimEnd() : text;
     });
     if (this.systems.length > 1) texts.unshift("This server connects several SAP systems. The same tool can exist in more than one of them: choose the system that fits the request, and ask if it is not clear.");
     return texts.filter(Boolean).join("\n\n");

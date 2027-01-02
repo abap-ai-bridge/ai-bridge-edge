@@ -3,13 +3,15 @@ import { join } from "node:path";
 
 export type LogEntry = {
   event: "call" | "sign-in" | "block" | "unblock" | "rule-saved" | "rule-deleted" | "odata-switched";
-  /** started: a change that is about to run, the entry with its result follows. question: nothing happened yet, a person is asked first */
+  /** started: a change that is about to run, the entry with its result follows, or a call in the background, its result follows with tasks/get. question: nothing happened yet, a person is asked first */
   outcome: "ok" | "refused" | "error" | "started" | "question";
   reason?: string;
   person?: string;
   client?: string;
   method?: string;
   tool?: string;
+  /** The address or name of a skill, page or prompt, or the number of a call in the background */
+  target?: string;
   arguments?: unknown;
   rule?: { name: string; people: string[]; tools: string[] };
   entities?: string[];

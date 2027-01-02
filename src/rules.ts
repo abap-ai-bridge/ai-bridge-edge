@@ -82,6 +82,13 @@ export class Rules {
     return own.some(({ tools }) => tools.includes(tool) || (end > 0 && tools.includes(`${tool.slice(0, end)}_*`)));
   }
 
+  /** For what belongs to a system and not to one tool: does the person have any tool there? Without an alias there is only one system. */
+  reaches({ ever, hasAddress }: Names, alias: string): boolean {
+    const own = this.#of(ever);
+    if (!own.length) return hasAddress || !this.#rules.length;
+    return own.some(({ tools }) => tools.some((tool) => !alias || tool.startsWith(`${alias}_`)));
+  }
+
   /** For tools that are not free without a rule. They must be named, a star is not enough. */
   grants({ now }: Names, tool: string): boolean {
     return this.#of(now).some(({ tools }) => tools.includes(tool));
